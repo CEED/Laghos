@@ -263,6 +263,7 @@ public:
       SolveEnergyMass(energy_value, rhs.e);
    }
 
+   // Used by RK4.
    void RhsJvp(const HydroState &state, const HydroState &direction,
                HydroState &result) const
    {
@@ -305,6 +306,7 @@ public:
       SolveEnergyMass(denergy, result.e);
    }
 
+   // Used by RK4.
    void RhsVjp(const HydroState &state, const HydroState &rate_lambda,
                HydroState &state_lambda) const
    {
@@ -360,6 +362,7 @@ public:
       SolveVelocityMass(momentum_value, rate);
    }
 
+   // Used by RK2avg.
    void VelocityJvp(const HydroState &state, const HydroState &direction,
                     Vector &result) const
    {
@@ -383,6 +386,7 @@ public:
       SolveVelocityMass(dmomentum, result);
    }
 
+   // Used by RK2avg.
    void VelocityVjp(const HydroState &state, const Vector &rate_lambda,
                     HydroState &state_lambda) const
    {
@@ -423,6 +427,7 @@ public:
       SolveEnergyMass(energy_value, rate);
    }
 
+   // Used by RK2avg.
    void EnergyJvp(const HydroState &state, const Vector &work_velocity,
                   const HydroState &state_direction,
                   const Vector &work_velocity_direction,
@@ -461,6 +466,7 @@ public:
       SolveEnergyMass(denergy, result);
    }
 
+   // Used by RK2avg.
    void EnergyVjp(const HydroState &state, const Vector &work_velocity,
                   const Vector &rate_lambda, HydroState &state_lambda,
                   Vector &work_velocity_lambda) const
@@ -1451,9 +1457,9 @@ bool VerifyTaylorGreenRK4Adjoint(
    initial_direction.v /= direction_norm;
    initial_direction.e /= direction_norm;
 
+   // Forward.
    HydroState direction(H1.GetTrueVSize(), L2.GetTrueVSize());
    HydroState direction_next(H1.GetTrueVSize(), L2.GetTrueVSize());
-   HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
    Copy(initial_direction, direction);
    for (int n = 0; n < num_steps; n++)
    {
@@ -1461,17 +1467,22 @@ bool VerifyTaylorGreenRK4Adjoint(
       Copy(direction_next, direction);
    }
    const real_t jvp_dot = Dot(lambda_next, direction, comm);
+
+   // Backward (for the transpose test).
+   HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
    for (int n = num_steps - 1; n >= 0; n--)
    {
       model.ComputeRK4Lambda(steps[n], lambda_next, dt, nullptr, lambda);
       Copy(lambda, lambda_next);
    }
    const real_t vjp_dot = Dot(lambda_next, initial_direction, comm);
+
    const real_t transpose_scale =
       std::max({std::abs(jvp_dot), std::abs(vjp_dot), real_t(1.0)});
    const real_t transpose_relative_error =
       std::abs(jvp_dot - vjp_dot) / transpose_scale;
 
+   // Backward (for the objective-gradient test).
    HydroState lambda_final(H1.GetTrueVSize(), L2.GetTrueVSize());
    model.ObjectiveGradient(states.back(), lambda_final);
    Copy(lambda_final, lambda_next);
