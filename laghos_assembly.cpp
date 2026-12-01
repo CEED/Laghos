@@ -143,9 +143,6 @@ ForcePAOperator::ForcePAOperator(const QuadratureData &qdata,
    H1D2Q(&H1.GetFE(0)->GetDofToQuad(ir, DofToQuad::TENSOR)),
    X(L2sz), Y(H1sz) { }
 
-// Floating point type used for the computations in the force kernels.
-using ForceFP = double;
-
 // Storage of the data passed to the force kernels as fp_t. When fp_t matches
 // real_t, the kernels use the original data directly and no buffer is
 // allocated; otherwise, the data is converted to/from a temporary buffer.
@@ -570,7 +567,7 @@ static void ForceMult3DKernel(const int NE,
    });
 }
 
-template<int DIM, int D1D, int Q1D, int L1D, int NBZ = 1, typename fp_t = ForceFP>
+template<typename fp_t, int DIM, int D1D, int Q1D, int L1D, int NBZ = 1>
 static void ForceMult2D(const int NE,
                         const Array<real_t> &B,
                         const Array<real_t> &Bt,
@@ -591,7 +588,7 @@ static void ForceMult2D(const int NE,
    v.WriteBack(y.GetMemory(), vsize);
 }
 
-template<int DIM, int D1D, int Q1D, int L1D, typename fp_t = ForceFP>
+template<typename fp_t, int DIM, int D1D, int Q1D, int L1D>
 static void ForceMult3D(const int NE,
                         const Array<real_t> &B,
                         const Array<real_t> &Bt,
@@ -631,19 +628,21 @@ static void ForceMult(const int DIM, const int D1D, const int Q1D,
    MFEM_VERIFY(D1D==H1D, "D1D!=H1D");
    MFEM_VERIFY(L1D==D1D-1,"L1D!=D1D-1");
    const int id = ((DIM)<<8)|(D1D)<<4|(Q1D);
+   // Floating point type used for the computations in the kernels.
+   using fp_t = double;
    static std::unordered_map<int, fForceMult> call =
    {
       // 2D
-      {0x222,&ForceMult2D<2,2,2,1>},
-      {0x234,&ForceMult2D<2,3,4,2>},
-      {0x246,&ForceMult2D<2,4,6,3>},
-      {0x258,&ForceMult2D<2,5,8,4>},
-      {0x26A,&ForceMult2D<2,6,10,5>},
+      {0x222,&ForceMult2D<fp_t,2,2,2,1>},
+      {0x234,&ForceMult2D<fp_t,2,3,4,2>},
+      {0x246,&ForceMult2D<fp_t,2,4,6,3>},
+      {0x258,&ForceMult2D<fp_t,2,5,8,4>},
+      {0x26A,&ForceMult2D<fp_t,2,6,10,5>},
       // 3D
-      {0x322,&ForceMult3D<3,2,2,1>},
-      {0x334,&ForceMult3D<3,3,4,2>},
-      {0x346,&ForceMult3D<3,4,6,3>},
-      {0x358,&ForceMult3D<3,5,8,4>},
+      {0x322,&ForceMult3D<fp_t,3,2,2,1>},
+      {0x334,&ForceMult3D<fp_t,3,3,4,2>},
+      {0x346,&ForceMult3D<fp_t,3,4,6,3>},
+      {0x358,&ForceMult3D<fp_t,3,5,8,4>},
    };
    if (!call[id])
    {
@@ -1019,7 +1018,7 @@ static void ForceMultTranspose3DKernel(const int NE,
    });
 }
 
-template<int DIM, int D1D, int Q1D, int L1D, int NBZ = 1, typename fp_t = ForceFP>
+template<typename fp_t, int DIM, int D1D, int Q1D, int L1D, int NBZ = 1>
 static void ForceMultTranspose2D(const int NE,
                                  const Array<real_t> &Bt,
                                  const Array<real_t> &B,
@@ -1040,7 +1039,7 @@ static void ForceMultTranspose2D(const int NE,
    e.WriteBack(y.GetMemory(), esize);
 }
 
-template<int DIM, int D1D, int Q1D, int L1D, typename fp_t = ForceFP>
+template<typename fp_t, int DIM, int D1D, int Q1D, int L1D>
 static void ForceMultTranspose3D(const int NE,
                                  const Array<real_t> &Bt,
                                  const Array<real_t> &B,
@@ -1080,17 +1079,19 @@ static void ForceMultTranspose(const int DIM, const int D1D, const int Q1D,
    // DIM, D1D, Q1D, L1D(=D1D-1)
    MFEM_VERIFY(L1D==D1D-1, "L1D!=D1D-1");
    const int id = ((DIM)<<8)|(D1D)<<4|(Q1D);
+   // Floating point type used for the computations in the kernels.
+   using fp_t = double;
    static std::unordered_map<int, fForceMultTranspose> call =
    {
-      {0x222,&ForceMultTranspose2D<2,2,2,1>},
-      {0x234,&ForceMultTranspose2D<2,3,4,2>},
-      {0x246,&ForceMultTranspose2D<2,4,6,3>},
-      {0x258,&ForceMultTranspose2D<2,5,8,4>},
-      {0x26A,&ForceMultTranspose2D<2,6,10,5>},
-      {0x322,&ForceMultTranspose3D<3,2,2,1>},
-      {0x334,&ForceMultTranspose3D<3,3,4,2>},
-      {0x346,&ForceMultTranspose3D<3,4,6,3>},
-      {0x358,&ForceMultTranspose3D<3,5,8,4>}
+      {0x222,&ForceMultTranspose2D<fp_t,2,2,2,1>},
+      {0x234,&ForceMultTranspose2D<fp_t,2,3,4,2>},
+      {0x246,&ForceMultTranspose2D<fp_t,2,4,6,3>},
+      {0x258,&ForceMultTranspose2D<fp_t,2,5,8,4>},
+      {0x26A,&ForceMultTranspose2D<fp_t,2,6,10,5>},
+      {0x322,&ForceMultTranspose3D<fp_t,3,2,2,1>},
+      {0x334,&ForceMultTranspose3D<fp_t,3,3,4,2>},
+      {0x346,&ForceMultTranspose3D<fp_t,3,4,6,3>},
+      {0x358,&ForceMultTranspose3D<fp_t,3,5,8,4>}
    };
    if (!call[id])
    {
