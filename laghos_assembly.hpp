@@ -102,6 +102,11 @@ private:
    const int D1D, Q1D, L1D, H1sz, L2sz;
    const DofToQuad *L2D2Q, *H1D2Q;
    mutable Vector X, Y;
+   // Precision profiling: compare the double and float kernel results.
+   bool prec_prof = false;
+   mutable Vector Rf; // float result
+   void ProfilePrecision(const char *name, const Vector &in,
+                         const Vector &out_d, const Vector &out_f) const;
 public:
    ForcePAOperator(const QuadratureData&,
                    ParFiniteElementSpace&,
@@ -109,6 +114,10 @@ public:
                    const IntegrationRule&);
    virtual void Mult(const Vector&, Vector&) const;
    virtual void MultTranspose(const Vector&, Vector&) const;
+   // When enabled, every Mult/MultTranspose also runs the kernels in double
+   // and float precision and reports the elements with the highest and lowest
+   // relative difference of the results.
+   void SetPrecisionProfiling(bool enable) { prec_prof = enable; }
 };
 
 // Performs partial assembly for the velocity mass matrix.

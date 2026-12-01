@@ -191,6 +191,9 @@ public:
    double GetTimeStepEstimate(const Vector &S) const;
    void ResetTimeStepEstimate() const;
    void ResetQuadratureData() const { qdata_is_current = false; }
+   // Enables precision profiling (of the partially assembled force operator).
+   void SetPrecisionProfiling(bool enable)
+   { if (ForcePA) { ForcePA->SetPrecisionProfiling(enable); } }
 
    // The density values, which are stored only at some quadrature points,
    // are projected as a ParGridFunction.

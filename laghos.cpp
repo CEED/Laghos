@@ -167,6 +167,7 @@ int main(int argc, char *argv[])
    real_t Sx = 1, Sy = 1, Sz = 1;
 
    bool enable_nc = true;
+   bool prec_prof = false;
 
    #ifdef LAGHOS_USE_CALIPER
       CALI_CXX_MARK_FUNCTION;
@@ -274,6 +275,10 @@ int main(int argc, char *argv[])
                   "--conforming",
                   "Use non-conforming meshes. Requires a 2D or 3D mesh.");
    args.AddOption(&dev, "-dev", "--dev", "GPU device to use.");
+   args.AddOption(&prec_prof, "-pp", "--prec-profile", "-no-pp",
+                  "--no-prec-profile",
+                  "Enable precision profiling (compares double and float "
+                  "precision results of the PA kernels).");
    args.Parse();
    if (!args.Good())
    {
@@ -752,6 +757,10 @@ int main(int argc, char *argv[])
       S_old = S;
       t_old = t;
       hydro.ResetTimeStepEstimate();
+
+      // Profile the precision only in the steps that are visualized.
+      hydro.SetPrecisionProfiling(prec_prof &&
+                                  (last_step || (ti % vis_steps) == 0));
 
       // S is the vector of dofs, t is the current time, and dt is the time step
       // to advance.

@@ -626,6 +626,7 @@ typedef void (*fForceMult)(const int E,
                            const DenseTensor &stressJinvT,
                            const Vector &X, Vector &Y);
 
+template<typename fp_t>
 static void ForceMult(const int DIM, const int D1D, const int Q1D,
                       const int L1D, const int H1D, const int NE,
                       const Array<real_t> &B,
@@ -638,8 +639,6 @@ static void ForceMult(const int DIM, const int D1D, const int Q1D,
    MFEM_VERIFY(D1D==H1D, "D1D!=H1D");
    MFEM_VERIFY(L1D==D1D-1,"L1D!=D1D-1");
    const int id = ((DIM)<<8)|(D1D)<<4|(Q1D);
-   // Floating point type used for the computations in the kernels.
-   using fp_t = double;
    static std::unordered_map<int, fForceMult> call =
    {
       // 2D
@@ -666,9 +665,17 @@ void ForcePAOperator::Mult(const Vector &x, Vector &y) const
 {
    if (L2R) { L2R->Mult(x, X); }
    else { X = x; }
-   ForceMult(dim, D1D, Q1D, L1D, D1D, NE,
-             L2D2Q->B, H1D2Q->Bt, H1D2Q->Gt,
-             qdata.stressJinvT, X, Y);
+   ForceMult<double>(dim, D1D, Q1D, L1D, D1D, NE,
+                     L2D2Q->B, H1D2Q->Bt, H1D2Q->Gt,
+                     qdata.stressJinvT, X, Y);
+   if (prec_prof)
+   {
+      Rf.SetSize(H1sz);
+      ForceMult<float>(dim, D1D, Q1D, L1D, D1D, NE,
+                       L2D2Q->B, H1D2Q->Bt, H1D2Q->Gt,
+                       qdata.stressJinvT, X, Rf);
+      ProfilePrecision("Force Mult", X, Y, Rf);
+   }
    H1R->MultTranspose(Y, y);
 }
 
@@ -1078,6 +1085,7 @@ typedef void (*fForceMultTranspose)(const int NE,
                                     const DenseTensor &sJit,
                                     const Vector &X, Vector &Y);
 
+template<typename fp_t>
 static void ForceMultTranspose(const int DIM, const int D1D, const int Q1D,
                                const int L1D, const int NE,
                                const Array<real_t> &L2Bt,
@@ -1090,8 +1098,6 @@ static void ForceMultTranspose(const int DIM, const int D1D, const int Q1D,
    // DIM, D1D, Q1D, L1D(=D1D-1)
    MFEM_VERIFY(L1D==D1D-1, "L1D!=D1D-1");
    const int id = ((DIM)<<8)|(D1D)<<4|(Q1D);
-   // Floating point type used for the computations in the kernels.
-   using fp_t = double;
    static std::unordered_map<int, fForceMultTranspose> call =
    {
       {0x222,&ForceMultTranspose2D<fp_t,2,2,2,1>},
@@ -1115,11 +1121,72 @@ static void ForceMultTranspose(const int DIM, const int D1D, const int Q1D,
 void ForcePAOperator::MultTranspose(const Vector &x, Vector &y) const
 {
    H1R->Mult(x, Y);
-   ForceMultTranspose(dim, D1D, Q1D, L1D, NE,
-                      L2D2Q->Bt, H1D2Q->B, H1D2Q->G,
-                      qdata.stressJinvT, Y, X);
+   ForceMultTranspose<double>(dim, D1D, Q1D, L1D, NE,
+                              L2D2Q->Bt, H1D2Q->B, H1D2Q->G,
+                              qdata.stressJinvT, Y, X);
+   if (prec_prof)
+   {
+      Rf.SetSize(L2sz);
+      ForceMultTranspose<float>(dim, D1D, Q1D, L1D, NE,
+                                L2D2Q->Bt, H1D2Q->B, H1D2Q->G,
+                                qdata.stressJinvT, Y, Rf);
+      ProfilePrecision("Force MultTranspose", Y, X, Rf);
+   }
    if (L2R) { L2R->MultTranspose(X, y); }
    else { y = X; }
+}
+
+void ForcePAOperator::ProfilePrecision(const char *name, const Vector &in,
+                                       const Vector &out_d,
+                                       const Vector &out_f) const
+{
+   // Element-level relative difference: the l2 norm of the difference of the
+   // element output vectors, divided by the mean absolute value of the
+   // element input vector.
+   const int in_sz = in.Size() / NE, out_sz = out_d.Size() / NE;
+   const real_t *x = in.HostRead();
+   const real_t *yd = out_d.HostRead(), *yf = out_f.HostRead();
+
+   struct { double val; int rank; } loc_max{-1.0, 0}, loc_min{HUGE_VAL, 0};
+   int e_max = -1, e_min = -1;
+   for (int e = 0; e < NE; e++)
+   {
+      double diff = 0.0, avg = 0.0;
+      for (int i = 0; i < out_sz; i++)
+      {
+         const double d = yd[e*out_sz + i] - yf[e*out_sz + i];
+         diff += d * d;
+      }
+      for (int i = 0; i < in_sz; i++) { avg += fabs(x[e*in_sz + i]); }
+      diff = sqrt(diff);
+      avg /= in_sz;
+      const double rel = (avg > 0.0) ? diff / avg :
+                         (diff > 0.0 ? HUGE_VAL : 0.0);
+      if (rel > loc_max.val) { loc_max.val = rel; e_max = e; }
+      if (rel < loc_min.val) { loc_min.val = rel; e_min = e; }
+   }
+
+   const ParMesh *pmesh = H1.GetParMesh();
+   const MPI_Comm comm = pmesh->GetComm();
+   int rank;
+   MPI_Comm_rank(comm, &rank);
+   loc_max.rank = loc_min.rank = rank;
+   auto glob_max = loc_max, glob_min = loc_min;
+   MPI_Allreduce(&loc_max, &glob_max, 1, MPI_DOUBLE_INT, MPI_MAXLOC, comm);
+   MPI_Allreduce(&loc_min, &glob_min, 1, MPI_DOUBLE_INT, MPI_MINLOC, comm);
+
+   // Global element numbers, sent from the ranks owning the elements.
+   long long ge_max = (e_max >= 0) ? pmesh->GetGlobalElementNum(e_max) : -1;
+   long long ge_min = (e_min >= 0) ? pmesh->GetGlobalElementNum(e_min) : -1;
+   MPI_Bcast(&ge_max, 1, MPI_LONG_LONG, glob_max.rank, comm);
+   MPI_Bcast(&ge_min, 1, MPI_LONG_LONG, glob_min.rank, comm);
+
+   if (rank == 0)
+   {
+      mfem::out << name << " sensitivity: max "
+                << glob_max.val << " (element " << ge_max << "), min "
+                << glob_min.val << " (element " << ge_min << ")" << std::endl;
+   }
 }
 
 } // namespace hydrodynamics
