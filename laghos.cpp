@@ -874,6 +874,7 @@ int main(int argc, char *argv[])
          if (visualization || visit || gfprint) { hydro.ComputeDensity(rho_gf); }
          if (prec_prof)
          {
+            hydro.ReportPrecisionProfiling();
             sens_f_gf = hydro.GetForcePrecisionSensitivity();
             sens_v_gf = hydro.GetVMassPrecisionSensitivity();
             sens_e_gf = hydro.GetEMassPrecisionSensitivity();

@@ -91,9 +91,9 @@ public:
 };
 
 // Precision profiling of PA kernels: compares the double and float results
-// of a kernel per element and reports the elements with the highest and lowest
-// relative difference (sensitivity). The per-element maximum is collected
-// since the profiling was last enabled.
+// of a kernel per element (sensitivity) and collects the per-element maximum
+// since the profiling was last enabled. Report() prints the elements with the
+// highest and lowest collected sensitivity.
 class PrecisionProfiler
 {
    const ParMesh &pmesh;
@@ -112,8 +112,9 @@ public:
    const Vector &GetSensitivity() const { return sens; }
    // Compares the element vectors out_d (double) and out_f (float) computed
    // from the element vector in.
-   void Profile(const char *name, const Vector &in,
-                const Vector &out_d, const Vector &out_f);
+   void Profile(const Vector &in, const Vector &out_d, const Vector &out_f);
+   // Prints the extremes of the collected sensitivities (collective in MPI).
+   void Report(const char *name) const;
 };
 
 // Performs partial assembly for the force operator.
@@ -139,13 +140,14 @@ public:
    virtual void Mult(const Vector&, Vector&) const;
    virtual void MultTranspose(const Vector&, Vector&) const;
    // When enabled, every Mult/MultTranspose also runs the kernels in double
-   // and float precision and reports the elements with the highest and lowest
-   // relative difference of the results.
+   // and float precision and collects the relative difference of the results.
    // Enabling the profiling resets the collected element sensitivities.
    void SetPrecisionProfiling(bool enable) { prof.Enable(enable); }
    // Element sensitivities collected since profiling was last enabled.
    const Vector &GetPrecisionSensitivity() const
    { return prof.GetSensitivity(); }
+   // Reports the extremes of the collected sensitivities.
+   void ReportPrecisionProfiling() const { prof.Report("Force"); }
 };
 
 // Performs partial assembly for the velocity mass matrix.
@@ -179,13 +181,14 @@ public:
    virtual void SetEssentialTrueDofs(Array<int>&);
    virtual void EliminateRHS(Vector&) const;
    // When enabled, every Mult/MultFull also runs the kernels in double and
-   // float precision and reports the elements with the highest and lowest
-   // relative difference of the results.
+   // float precision and collects the relative difference of the results.
    // Enabling the profiling resets the collected element sensitivities.
    void SetPrecisionProfiling(bool enable) { prof.Enable(enable); }
    // Element sensitivities collected since profiling was last enabled.
    const Vector &GetPrecisionSensitivity() const
    { return prof.GetSensitivity(); }
+   // Reports the extremes of the collected sensitivities.
+   void ReportPrecisionProfiling() const { prof.Report(prof_name); }
 };
 
 } // namespace hydrodynamics

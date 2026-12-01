@@ -200,6 +200,15 @@ public:
       VMassPA->SetPrecisionProfiling(enable);
       EMassPA->SetPrecisionProfiling(enable);
    }
+   // Reports the extremes of the sensitivities collected by the precision
+   // profiling, once for each operator.
+   void ReportPrecisionProfiling() const
+   {
+      MFEM_VERIFY(p_assembly, "Precision profiling requires partial assembly!");
+      ForcePA->ReportPrecisionProfiling();
+      VMassPA->ReportPrecisionProfiling();
+      EMassPA->ReportPrecisionProfiling();
+   }
    // Element sensitivities collected by the precision profiling of the force,
    // velocity mass and energy mass operators, respectively.
    const Vector &GetForcePrecisionSensitivity() const

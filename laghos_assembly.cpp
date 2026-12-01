@@ -796,7 +796,7 @@ MassPAOperator::MassPAOperator(ParFiniteElementSpace &pfes,
    Xl(vsize), Yl(vsize),
    Xe(ER->Height()), Ye(ER->Height()),
    prof_name(dynamic_cast<const L2_FECollection*>(pfes.FEColl()) ?
-             "Mass (L2)" : "Mass (H1)"),
+             "Energy mass" : "Velocity mass"),
    prof(*pfes.GetParMesh(), NE)
 {
    AssemblePA(ir, Q);
@@ -869,7 +869,7 @@ void MassPAOperator::MultFull(const Vector &x, Vector &y) const
    {
       Rf.SetSize(Ye.Size());
       MassApply<float>(dim, D1D, Q1D, NE, maps->B, pa_data, Xe, Rf);
-      prof.Profile(prof_name, Xe, Ye, Rf);
+      prof.Profile(Xe, Ye, Rf);
    }
    ER->MultTranspose(Ye, Yl);
    if (P) { P->MultTranspose(Yl, y); }
@@ -1388,7 +1388,7 @@ void ForcePAOperator::Mult(const Vector &x, Vector &y) const
       ForceMult<float>(dim, D1D, Q1D, L1D, D1D, NE,
                        L2D2Q->B, H1D2Q->Bt, H1D2Q->Gt,
                        qdata.stressJinvT, X, Rf);
-      prof.Profile("Force Mult", X, Y, Rf);
+      prof.Profile(X, Y, Rf);
    }
    H1R->MultTranspose(Y, y);
 }
@@ -1844,13 +1844,13 @@ void ForcePAOperator::MultTranspose(const Vector &x, Vector &y) const
       ForceMultTranspose<float>(dim, D1D, Q1D, L1D, NE,
                                 L2D2Q->Bt, H1D2Q->B, H1D2Q->G,
                                 qdata.stressJinvT, Y, Rf);
-      prof.Profile("Force MultTranspose", Y, X, Rf);
+      prof.Profile(Y, X, Rf);
    }
    if (L2R) { L2R->MultTranspose(X, y); }
    else { y = X; }
 }
 
-void PrecisionProfiler::Profile(const char *name, const Vector &in,
+void PrecisionProfiler::Profile(const Vector &in,
                                 const Vector &out_d, const Vector &out_f)
 {
    // Element-level relative difference: the l2 norm of the difference of the
@@ -1859,9 +1859,6 @@ void PrecisionProfiler::Profile(const char *name, const Vector &in,
    const int in_sz = in.Size() / NE, out_sz = out_d.Size() / NE;
    const real_t *x = in.HostRead();
    const real_t *yd = out_d.HostRead(), *yf = out_f.HostRead();
-
-   struct { double val; int rank; } loc_max{-1.0, 0}, loc_min{HUGE_VAL, 0};
-   int e_max = -1, e_min = -1;
    real_t *el_sens = sens.HostReadWrite();
    for (int e = 0; e < NE; e++)
    {
@@ -1877,8 +1874,19 @@ void PrecisionProfiler::Profile(const char *name, const Vector &in,
       const double rel = (avg > 0.0) ? diff / avg :
                          (diff > 0.0 ? HUGE_VAL : 0.0);
       el_sens[e] = std::max(el_sens[e], static_cast<real_t>(rel));
-      if (rel > loc_max.val) { loc_max.val = rel; e_max = e; }
-      if (rel < loc_min.val) { loc_min.val = rel; e_min = e; }
+   }
+}
+
+void PrecisionProfiler::Report(const char *name) const
+{
+   // Elements with the highest and lowest collected sensitivity.
+   struct { double val; int rank; } loc_max{-1.0, 0}, loc_min{HUGE_VAL, 0};
+   int e_max = -1, e_min = -1;
+   const real_t *el_sens = sens.HostRead();
+   for (int e = 0; e < sens.Size(); e++)
+   {
+      if (el_sens[e] > loc_max.val) { loc_max.val = el_sens[e]; e_max = e; }
+      if (el_sens[e] < loc_min.val) { loc_min.val = el_sens[e]; e_min = e; }
    }
 
    const MPI_Comm comm = pmesh.GetComm();
