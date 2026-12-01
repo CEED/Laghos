@@ -194,6 +194,12 @@ public:
    // Enables precision profiling (of the partially assembled force operator).
    void SetPrecisionProfiling(bool enable)
    { if (ForcePA) { ForcePA->SetPrecisionProfiling(enable); } }
+   // Element sensitivities collected by the precision profiling.
+   const Vector &GetPrecisionSensitivity() const
+   {
+      MFEM_VERIFY(ForcePA, "Precision profiling requires partial assembly!");
+      return ForcePA->GetPrecisionSensitivity();
+   }
 
    // The density values, which are stored only at some quadrature points,
    // are projected as a ParGridFunction.

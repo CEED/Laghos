@@ -105,6 +105,8 @@ private:
    // Precision profiling: compare the double and float kernel results.
    bool prec_prof = false;
    mutable Vector Rf; // float result
+   // Per-element maximum of the sensitivities since profiling was enabled.
+   mutable Vector sens;
    void ProfilePrecision(const char *name, const Vector &in,
                          const Vector &out_d, const Vector &out_f) const;
 public:
@@ -117,7 +119,14 @@ public:
    // When enabled, every Mult/MultTranspose also runs the kernels in double
    // and float precision and reports the elements with the highest and lowest
    // relative difference of the results.
-   void SetPrecisionProfiling(bool enable) { prec_prof = enable; }
+   // Enabling the profiling resets the collected element sensitivities.
+   void SetPrecisionProfiling(bool enable)
+   {
+      prec_prof = enable;
+      if (enable) { sens.SetSize(NE); sens = 0.0; }
+   }
+   // Element sensitivities collected since profiling was last enabled.
+   const Vector &GetPrecisionSensitivity() const { return sens; }
 };
 
 // Performs partial assembly for the velocity mass matrix.

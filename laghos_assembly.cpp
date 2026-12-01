@@ -1149,6 +1149,7 @@ void ForcePAOperator::ProfilePrecision(const char *name, const Vector &in,
 
    struct { double val; int rank; } loc_max{-1.0, 0}, loc_min{HUGE_VAL, 0};
    int e_max = -1, e_min = -1;
+   real_t *el_sens = sens.HostReadWrite();
    for (int e = 0; e < NE; e++)
    {
       double diff = 0.0, avg = 0.0;
@@ -1162,6 +1163,7 @@ void ForcePAOperator::ProfilePrecision(const char *name, const Vector &in,
       avg /= in_sz;
       const double rel = (avg > 0.0) ? diff / avg :
                          (diff > 0.0 ? HUGE_VAL : 0.0);
+      el_sens[e] = std::max(el_sens[e], static_cast<real_t>(rel));
       if (rel > loc_max.val) { loc_max.val = rel; e_max = e; }
       if (rel < loc_min.val) { loc_min.val = rel; e_min = e; }
    }

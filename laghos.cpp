@@ -285,6 +285,8 @@ int main(int argc, char *argv[])
       if (Mpi::Root()) { args.PrintUsage(cout); }
       return 1;
    }
+   MFEM_VERIFY(!prec_prof || p_assembly,
+               "Precision profiling requires partial assembly (-pa)!");
 
    if (!ValidateElemPerMpiOptions(elem_per_mpi, argc, argv, args)) { return 1; }
 
@@ -659,7 +661,14 @@ int main(int argc, char *argv[])
                                                 cg_tol, cg_max_iter, ftz_tol,
                                                 order_q);
 
-   socketstream vis_rho, vis_v, vis_e;
+   // Piecewise-constant field of the element precision sensitivities, the
+   // maximum over the force kernel calls in the last measured time step.
+   L2_FECollection L0FEC(0, dim);
+   ParFiniteElementSpace L0FESpace(&pmesh, &L0FEC);
+   ParGridFunction sens_gf(&L0FESpace);
+   sens_gf = 0.0;
+
+   socketstream vis_rho, vis_v, vis_e, vis_sens;
    char vishost[] = "localhost";
    int  visport   = 19916;
 
@@ -699,6 +708,7 @@ int main(int argc, char *argv[])
       visit_dc.RegisterField("Density",  &rho_gf);
       visit_dc.RegisterField("Velocity", &v_gf);
       visit_dc.RegisterField("Specific Internal Energy", &e_gf);
+      if (prec_prof) { visit_dc.RegisterField("Precision Sensitivity", &sens_gf); }
       visit_dc.SetCycle(0);
       visit_dc.SetTime(0.0);
       visit_dc.Save();
@@ -851,6 +861,7 @@ int main(int argc, char *argv[])
          MPI_Barrier(pmesh.GetComm());
 
          if (visualization || visit || gfprint) { hydro.ComputeDensity(rho_gf); }
+         if (prec_prof) { sens_gf = hydro.GetPrecisionSensitivity(); }
          if (visualization)
          {
             int Wx = 0, Wy = 0; // window position
@@ -869,6 +880,12 @@ int main(int argc, char *argv[])
                                           "Specific Internal Energy",
                                           Wx, Wy, Ww,Wh);
             Wx += offx;
+            if (prec_prof)
+            {
+               hydrodynamics::VisualizeField(vis_sens, vishost, visport,
+                                             sens_gf, "Precision Sensitivity",
+                                             Wx, Wy, Ww, Wh);
+            }
          }
 
          if (visit)
@@ -994,6 +1011,7 @@ int main(int argc, char *argv[])
    {
       vis_v.close();
       vis_e.close();
+      vis_sens.close();
    }
 
 #ifdef LAGHOS_USE_CALIPER
