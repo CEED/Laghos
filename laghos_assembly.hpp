@@ -135,17 +135,26 @@ class MassPAOperator : public Operator
 private:
    const MPI_Comm comm;
    const int dim, NE, vsize;
-   ParBilinearForm pabf;
+   const ParFiniteElementSpace &fes;
    int ess_tdofs_count;
    Array<int> ess_tdofs;
-   OperatorPtr mass;
+   // Partial assembly of the mass integrator (imported from MFEM).
+   const Operator *P, *ER;
+   const DofToQuad *maps;
+   const int D1D, Q1D;
+   Vector pa_data;
+   mutable Vector Xl, Yl, Xe, Ye;
+   void AssemblePA(const IntegrationRule &ir, Coefficient &Q);
 public:
    MassPAOperator(ParFiniteElementSpace&, const IntegrationRule&, Coefficient&);
    virtual void Mult(const Vector&, Vector&) const;
-   void MultFull(const Vector &x, Vector &y) const { mass->Mult(x, y); }
+   // Applies the mass matrix without the essential boundary conditions.
+   void MultFull(const Vector &x, Vector &y) const;
+   // Assembles the diagonal on the true dofs, without the essential boundary
+   // conditions.
+   virtual void AssembleDiagonal(Vector &diag) const;
    virtual void SetEssentialTrueDofs(Array<int>&);
    virtual void EliminateRHS(Vector&) const;
-   const ParBilinearForm &GetBF() const { return pabf; }
 };
 
 } // namespace hydrodynamics

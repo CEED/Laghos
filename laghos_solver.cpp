@@ -266,7 +266,9 @@ LagrangianHydroOperator::LagrangianHydroOperator(const int size,
       // Setup the preconditioner of the velocity mass operator.
       // BC are handled by the VMassPA, so ess_tdofs here can be empty.
       Array<int> empty_tdofs;
-      VMassPA_Jprec = new OperatorJacobiSmoother(VMassPA->GetBF(), empty_tdofs);
+      Vector VMass_diag(VMassPA->Height());
+      VMassPA->AssembleDiagonal(VMass_diag);
+      VMassPA_Jprec = new OperatorJacobiSmoother(VMass_diag, empty_tdofs);
       CG_VMass.SetPreconditioner(*VMassPA_Jprec);
 
       CG_VMass.SetOperator(*VMassPA);

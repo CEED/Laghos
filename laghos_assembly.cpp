@@ -78,6 +78,604 @@ void ForceIntegrator::AssembleElementMatrix2(const FiniteElement &trial_fe,
    }
 }
 
+// Mass integrator kernels, imported from MFEM (fem/integ/
+// bilininteg_mass_kernels.hpp), specialized for compile-time sizes.
+namespace mass
+{
+constexpr int ipow(int x, int p) { return p == 0 ? 1 : x*ipow(x, p-1); }
+constexpr int D(int D1D) { return (11 - D1D) / 2; }
+constexpr int NBZ(int D1D)
+{
+   return ipow(2, D(D1D) >= 0 ? D(D1D) : 0);
+}
+constexpr int NBZ3D(int MDQ)
+{
+   return MDQ > 0 ? std::min<int>(
+             (128 + MDQ * MDQ * MDQ - 1) / (MDQ * MDQ * MDQ), 64)
+          : 1;
+}
+} // namespace mass
+
+template<int D1D, int Q1D, int NBZ>
+MFEM_HOST_DEVICE inline
+void SmemPAMassApply2D_Element(const int e,
+                               const int NE,
+                               const real_t *b_,
+                               const real_t *d_,
+                               const real_t *x_,
+                               real_t *y_)
+{
+   constexpr int MQ1 = Q1D;
+   constexpr int MD1 = D1D;
+   constexpr int MDQ = (MQ1 > MD1) ? MQ1 : MD1;
+
+   auto b = ConstDeviceMatrix(b_, Q1D, D1D);
+   auto D = ConstDeviceCube(d_, Q1D, Q1D, NE);
+   auto x = ConstDeviceCube(x_, D1D, D1D, NE);
+   auto Y = DeviceCube(y_, D1D, D1D, NE);
+
+   const int tidz = MFEM_THREAD_ID(z);
+
+   MFEM_SHARED real_t BBt[MQ1*MD1];
+   real_t (*B)[MD1] = (real_t (*)[MD1]) BBt;
+   real_t (*Bt)[MQ1] = (real_t (*)[MQ1]) BBt;
+   MFEM_SHARED real_t sm0[NBZ][MDQ*MDQ];
+   MFEM_SHARED real_t sm1[NBZ][MDQ*MDQ];
+   real_t (*X)[MD1] = (real_t (*)[MD1]) (sm0 + tidz);
+   real_t (*DQ)[MQ1] = (real_t (*)[MQ1]) (sm1 + tidz);
+   real_t (*QQ)[MQ1] = (real_t (*)[MQ1]) (sm0 + tidz);
+   real_t (*QD)[MD1] = (real_t (*)[MD1]) (sm1 + tidz);
+
+   MFEM_FOREACH_THREAD(dy,y,D1D)
+   {
+      MFEM_FOREACH_THREAD(dx,x,D1D)
+      {
+         X[dy][dx] = x(dx,dy,e);
+      }
+   }
+   if (tidz == 0)
+   {
+      MFEM_FOREACH_THREAD(dy,y,D1D)
+      {
+         MFEM_FOREACH_THREAD(q,x,Q1D)
+         {
+            B[q][dy] = b(q,dy);
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(dy,y,D1D)
+   {
+      MFEM_FOREACH_THREAD(qx,x,Q1D)
+      {
+         real_t dq = 0.0;
+         for (int dx = 0; dx < D1D; ++dx)
+         {
+            dq += X[dy][dx] * B[qx][dx];
+         }
+         DQ[dy][qx] = dq;
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(qy,y,Q1D)
+   {
+      MFEM_FOREACH_THREAD(qx,x,Q1D)
+      {
+         real_t qq = 0.0;
+         for (int dy = 0; dy < D1D; ++dy)
+         {
+            qq += DQ[dy][qx] * B[qy][dy];
+         }
+         QQ[qy][qx] = qq * D(qx, qy, e);
+      }
+   }
+   MFEM_SYNC_THREAD;
+   if (tidz == 0)
+   {
+      MFEM_FOREACH_THREAD(dy,y,D1D)
+      {
+         MFEM_FOREACH_THREAD(q,x,Q1D)
+         {
+            Bt[dy][q] = b(q,dy);
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(qy,y,Q1D)
+   {
+      MFEM_FOREACH_THREAD(dx,x,D1D)
+      {
+         real_t dq = 0.0;
+         for (int qx = 0; qx < Q1D; ++qx)
+         {
+            dq += QQ[qy][qx] * Bt[dx][qx];
+         }
+         QD[qy][dx] = dq;
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(dy,y,D1D)
+   {
+      MFEM_FOREACH_THREAD(dx,x,D1D)
+      {
+         real_t dd = 0.0;
+         for (int qy = 0; qy < Q1D; ++qy)
+         {
+            dd += (QD[qy][dx] * Bt[dy][qy]);
+         }
+         Y(dx, dy, e) = dd;
+      }
+   }
+}
+
+template<int D1D, int Q1D, int TBATCH>
+MFEM_HOST_DEVICE inline
+void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
+                               const real_t *d_, const real_t *x_, real_t *y_)
+{
+   static_assert(TBATCH > 0, "TBATCH must be positive");
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+   constexpr int tbatch = TBATCH;
+   const int tidz = MFEM_THREAD_ID(z);
+#else
+   // host always batch size 1
+   constexpr int tbatch = 1;
+   constexpr int tidz = 0;
+#endif
+   constexpr int MQ1 = Q1D;
+   constexpr int MD1 = D1D;
+   constexpr int MDQ = (MQ1 > MD1) ? MQ1 : MD1;
+
+   auto b = ConstDeviceMatrix(b_, Q1D, D1D);
+   auto d = DeviceTensor<4,const real_t>(d_, Q1D, Q1D, Q1D, NE);
+   auto x = DeviceTensor<4,const real_t>(x_, D1D, D1D, D1D, NE);
+   auto y = DeviceTensor<4,real_t>(y_, D1D, D1D, D1D, NE);
+
+   MFEM_SHARED real_t sDQ[MQ1*MD1];
+   real_t (*B)[MD1] = (real_t (*)[MD1]) sDQ;
+   real_t (*Bt)[MQ1] = (real_t (*)[MQ1]) sDQ;
+   MFEM_SHARED real_t sm0[tbatch][MDQ*MDQ*MDQ];
+   MFEM_SHARED real_t sm1[tbatch][MDQ*MDQ*MDQ];
+   real_t (*X)[MD1][MD1]   = (real_t (*)[MD1][MD1]) (sm0+tidz);
+   real_t (*DDQ)[MD1][MQ1] = (real_t (*)[MD1][MQ1]) (sm1+tidz);
+   real_t (*DQQ)[MQ1][MQ1] = (real_t (*)[MQ1][MQ1]) (sm0+tidz);
+   real_t (*QQQ)[MQ1][MQ1] = (real_t (*)[MQ1][MQ1]) (sm1+tidz);
+   real_t (*QQD)[MQ1][MD1] = (real_t (*)[MQ1][MD1]) (sm0+tidz);
+   real_t (*QDD)[MD1][MD1] = (real_t (*)[MD1][MD1]) (sm1+tidz);
+   MFEM_FOREACH_THREAD(dy, y, D1D)
+   {
+      MFEM_FOREACH_THREAD(dx, x, D1D)
+      {
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; ++dz)
+         {
+            X[dz][dy][dx] = x(dx, dy, dz, e);
+         }
+      }
+      MFEM_FOREACH_THREAD(dx, x, Q1D) { B[dx][dy] = b(dx, dy); }
+   }
+   if (tidz == 0)
+   {
+      MFEM_FOREACH_THREAD(dy, y, D1D)
+      {
+         MFEM_FOREACH_THREAD(dx, x, Q1D) { B[dx][dy] = b(dx, dy); }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(dy, y, D1D)
+   {
+      MFEM_FOREACH_THREAD(qx, x, Q1D)
+      {
+         real_t u[D1D];
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; dz++)
+         {
+            u[dz] = 0;
+         }
+         MFEM_UNROLL(MD1)
+         for (int dx = 0; dx < D1D; ++dx)
+         {
+            MFEM_UNROLL(MD1)
+            for (int dz = 0; dz < D1D; ++dz)
+            {
+               u[dz] += X[dz][dy][dx] * B[qx][dx];
+            }
+         }
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; ++dz)
+         {
+            DDQ[dz][dy][qx] = u[dz];
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(qy, y, Q1D)
+   {
+      MFEM_FOREACH_THREAD(qx, x, Q1D)
+      {
+         real_t u[D1D];
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; dz++)
+         {
+            u[dz] = 0;
+         }
+         MFEM_UNROLL(MD1)
+         for (int dy = 0; dy < D1D; ++dy)
+         {
+            MFEM_UNROLL(MD1)
+            for (int dz = 0; dz < D1D; dz++)
+            {
+               u[dz] += DDQ[dz][dy][qx] * B[qy][dy];
+            }
+         }
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; dz++)
+         {
+            DQQ[dz][qy][qx] = u[dz];
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(qy, y, Q1D)
+   {
+      MFEM_FOREACH_THREAD(qx, x, Q1D)
+      {
+         real_t u[Q1D];
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; qz++)
+         {
+            u[qz] = 0;
+         }
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; ++dz)
+         {
+            MFEM_UNROLL(MQ1)
+            for (int qz = 0; qz < Q1D; qz++)
+            {
+               u[qz] += DQQ[dz][qy][qx] * B[qz][dz];
+            }
+         }
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; qz++)
+         {
+            QQQ[qz][qy][qx] = u[qz] * d(qx, qy, qz, e);
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   if (tidz == 0)
+   {
+      MFEM_FOREACH_THREAD(di, y, D1D)
+      {
+         MFEM_FOREACH_THREAD(q, x, Q1D) { Bt[di][q] = b(q, di); }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(qy, y, Q1D)
+   {
+      MFEM_FOREACH_THREAD(dx, x, D1D)
+      {
+         real_t u[Q1D];
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; ++qz)
+         {
+            u[qz] = 0;
+         }
+         MFEM_UNROLL(MQ1)
+         for (int qx = 0; qx < Q1D; ++qx)
+         {
+            MFEM_UNROLL(MQ1)
+            for (int qz = 0; qz < Q1D; ++qz)
+            {
+               u[qz] += QQQ[qz][qy][qx] * Bt[dx][qx];
+            }
+         }
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; ++qz)
+         {
+            QQD[qz][qy][dx] = u[qz];
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(dy, y, D1D)
+   {
+      MFEM_FOREACH_THREAD(dx, x, D1D)
+      {
+         real_t u[Q1D];
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; ++qz)
+         {
+            u[qz] = 0;
+         }
+         MFEM_UNROLL(MQ1)
+         for (int qy = 0; qy < Q1D; ++qy)
+         {
+            MFEM_UNROLL(MQ1)
+            for (int qz = 0; qz < Q1D; ++qz)
+            {
+               u[qz] += QQD[qz][qy][dx] * Bt[dy][qy];
+            }
+         }
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; ++qz)
+         {
+            QDD[qz][dy][dx] = u[qz];
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+   MFEM_FOREACH_THREAD(dy, y, D1D)
+   {
+      MFEM_FOREACH_THREAD(dx, x, D1D)
+      {
+         real_t u[D1D];
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; ++dz)
+         {
+            u[dz] = 0;
+         }
+         MFEM_UNROLL(MQ1)
+         for (int qz = 0; qz < Q1D; ++qz)
+         {
+            MFEM_UNROLL(MD1)
+            for (int dz = 0; dz < D1D; ++dz)
+            {
+               u[dz] += QDD[qz][dy][dx] * Bt[dz][qz];
+            }
+         }
+         MFEM_UNROLL(MD1)
+         for (int dz = 0; dz < D1D; ++dz)
+         {
+            y(dx, dy, dz, e) = u[dz];
+         }
+      }
+   }
+   MFEM_SYNC_THREAD;
+}
+
+// Shared memory PA Mass Apply 2D kernel
+template<int D1D, int Q1D>
+static void SmemPAMassApply2D(const int NE,
+                              const Array<real_t> &b_,
+                              const Vector &d_,
+                              const Vector &x_,
+                              Vector &y_)
+{
+   static constexpr int NBZ = mass::NBZ(D1D);
+   const auto b = b_.Read();
+   const auto D = d_.Read();
+   const auto x = x_.Read();
+   auto Y = y_.Write();
+   mfem::forall_2D_batch(NE, Q1D, Q1D, NBZ, [=] MFEM_HOST_DEVICE (int e)
+   {
+      SmemPAMassApply2D_Element<D1D,Q1D,NBZ>(e, NE, b, D, x, Y);
+   });
+}
+
+// Shared memory PA Mass Apply 3D kernel
+template<int D1D, int Q1D>
+static void SmemPAMassApply3D(const int NE,
+                              const Array<real_t> &b_,
+                              const Vector &d_,
+                              const Vector &x_,
+                              Vector &y_)
+{
+   static constexpr int TBATCH = mass::NBZ3D(D1D >= Q1D ? D1D : Q1D);
+   const auto b = b_.Read();
+   const auto d = d_.Read();
+   const auto x = x_.Read();
+   auto y = y_.Write();
+   mfem::forall_2D_batch<Q1D * Q1D * TBATCH>(NE, Q1D, Q1D, TBATCH,
+                                             [=] MFEM_HOST_DEVICE(int e)
+   {
+      SmemPAMassApply3D_Element<D1D, Q1D, TBATCH>(e, NE, b, d, x, y);
+   });
+}
+
+typedef void (*fMassApply)(const int NE, const Array<real_t> &B,
+                           const Vector &D, const Vector &X, Vector &Y);
+
+static void MassApply(const int DIM, const int D1D, const int Q1D,
+                      const int NE, const Array<real_t> &B,
+                      const Vector &D, const Vector &X, Vector &Y)
+{
+   const int id = ((DIM)<<8)|(D1D)<<4|(Q1D);
+   static std::unordered_map<int, fMassApply> call =
+   {
+      // 2D, H1 (D1D, Q1D = 2*(D1D-1)) and L2 (D1D-1, Q1D) spaces
+      {0x222,&SmemPAMassApply2D<2,2>}, {0x212,&SmemPAMassApply2D<1,2>},
+      {0x234,&SmemPAMassApply2D<3,4>}, {0x224,&SmemPAMassApply2D<2,4>},
+      {0x246,&SmemPAMassApply2D<4,6>}, {0x236,&SmemPAMassApply2D<3,6>},
+      {0x258,&SmemPAMassApply2D<5,8>}, {0x248,&SmemPAMassApply2D<4,8>},
+      {0x26A,&SmemPAMassApply2D<6,10>}, {0x25A,&SmemPAMassApply2D<5,10>},
+      // 3D
+      {0x322,&SmemPAMassApply3D<2,2>}, {0x312,&SmemPAMassApply3D<1,2>},
+      {0x334,&SmemPAMassApply3D<3,4>}, {0x324,&SmemPAMassApply3D<2,4>},
+      {0x346,&SmemPAMassApply3D<4,6>}, {0x336,&SmemPAMassApply3D<3,6>},
+      {0x358,&SmemPAMassApply3D<5,8>}, {0x348,&SmemPAMassApply3D<4,8>},
+   };
+   if (!call[id])
+   {
+      mfem::out << "Unknown kernel 0x" << std::hex << id << std::endl;
+      MFEM_ABORT("Unknown kernel");
+   }
+   call[id](NE, B, D, X, Y);
+}
+
+// Shared memory PA Mass Diagonal 2D kernel
+template<int D1D, int Q1D>
+static void SmemPAMassAssembleDiagonal2D(const int NE,
+                                         const Array<real_t> &b_,
+                                         const Vector &d_,
+                                         Vector &y_)
+{
+   static constexpr int NBZ = mass::NBZ(D1D);
+   auto b = Reshape(b_.Read(), Q1D, D1D);
+   auto D = Reshape(d_.Read(), Q1D, Q1D, NE);
+   auto Y = Reshape(y_.ReadWrite(), D1D, D1D, NE);
+   mfem::forall_2D_batch(NE, Q1D, Q1D, NBZ, [=] MFEM_HOST_DEVICE (int e)
+   {
+      const int tidz = MFEM_THREAD_ID(z);
+      constexpr int MQ1 = Q1D;
+      constexpr int MD1 = D1D;
+      MFEM_SHARED real_t B[MQ1][MD1];
+      MFEM_SHARED real_t QDZ[NBZ][MQ1][MD1];
+      real_t (*QD)[MD1] = (real_t (*)[MD1])(QDZ + tidz);
+      if (tidz == 0)
+      {
+         MFEM_FOREACH_THREAD(d,y,D1D)
+         {
+            MFEM_FOREACH_THREAD(q,x,Q1D)
+            {
+               B[q][d] = b(q,d);
+            }
+         }
+      }
+      MFEM_SYNC_THREAD;
+      MFEM_FOREACH_THREAD(qx,x,Q1D)
+      {
+         MFEM_FOREACH_THREAD(dy,y,D1D)
+         {
+            QD[qx][dy] = 0.0;
+            for (int qy = 0; qy < Q1D; ++qy)
+            {
+               QD[qx][dy] += B[qy][dy] * B[qy][dy] * D(qx, qy, e);
+            }
+         }
+      }
+      MFEM_SYNC_THREAD;
+      MFEM_FOREACH_THREAD(dy,y,D1D)
+      {
+         MFEM_FOREACH_THREAD(dx,x,D1D)
+         {
+            for (int qx = 0; qx < Q1D; ++qx)
+            {
+               // might need absolute values on next line
+               Y(dx,dy,e) += B[qx][dx] * B[qx][dx] * QD[qx][dy];
+            }
+         }
+      }
+   });
+}
+
+// Shared memory PA Mass Diagonal 3D kernel
+template<int D1D, int Q1D>
+static void SmemPAMassAssembleDiagonal3D(const int NE,
+                                         const Array<real_t> &b_,
+                                         const Vector &d_,
+                                         Vector &y_)
+{
+   auto b = Reshape(b_.Read(), Q1D, D1D);
+   auto D = Reshape(d_.Read(), Q1D, Q1D, Q1D, NE);
+   auto Y = Reshape(y_.ReadWrite(), D1D, D1D, D1D, NE);
+   mfem::forall_3D(NE, Q1D, Q1D, Q1D, [=] MFEM_HOST_DEVICE (int e)
+   {
+      const int tidz = MFEM_THREAD_ID(z);
+      constexpr int MD1 = D1D;
+      constexpr int MQ1 = Q1D;
+      MFEM_SHARED real_t B[MQ1][MD1];
+      MFEM_SHARED real_t QQD[MQ1][MQ1][MD1];
+      MFEM_SHARED real_t QDD[MQ1][MD1][MD1];
+      if (tidz == 0)
+      {
+         MFEM_FOREACH_THREAD(d,y,D1D)
+         {
+            MFEM_FOREACH_THREAD(q,x,Q1D)
+            {
+               B[q][d] = b(q,d);
+            }
+         }
+      }
+      MFEM_SYNC_THREAD;
+      MFEM_FOREACH_THREAD(qx,x,Q1D)
+      {
+         MFEM_FOREACH_THREAD(qy,y,Q1D)
+         {
+            MFEM_FOREACH_THREAD(dz,z,D1D)
+            {
+               QQD[qx][qy][dz] = 0.0;
+               for (int qz = 0; qz < Q1D; ++qz)
+               {
+                  QQD[qx][qy][dz] += B[qz][dz] * B[qz][dz] * D(qx, qy, qz, e);
+               }
+            }
+         }
+      }
+      MFEM_SYNC_THREAD;
+      MFEM_FOREACH_THREAD(qx,x,Q1D)
+      {
+         MFEM_FOREACH_THREAD(dz,z,D1D)
+         {
+            MFEM_FOREACH_THREAD(dy,y,D1D)
+            {
+               QDD[qx][dy][dz] = 0.0;
+               for (int qy = 0; qy < Q1D; ++qy)
+               {
+                  QDD[qx][dy][dz] += B[qy][dy] * B[qy][dy] * QQD[qx][qy][dz];
+               }
+            }
+         }
+      }
+      MFEM_SYNC_THREAD;
+      MFEM_FOREACH_THREAD(dz,z,D1D)
+      {
+         MFEM_FOREACH_THREAD(dy,y,D1D)
+         {
+            MFEM_FOREACH_THREAD(dx,x,D1D)
+            {
+               real_t t = 0.0;
+               for (int qx = 0; qx < Q1D; ++qx)
+               {
+                  t += B[qx][dx] * B[qx][dx] * QDD[qx][dy][dz];
+               }
+               Y(dx, dy, dz, e) += t;
+            }
+         }
+      }
+   });
+}
+
+typedef void (*fMassDiagonal)(const int NE, const Array<real_t> &B,
+                              const Vector &D, Vector &Y);
+
+// Adds the element diagonals of the mass matrix to Y.
+static void MassAssembleDiagonal(const int DIM, const int D1D, const int Q1D,
+                                 const int NE, const Array<real_t> &B,
+                                 const Vector &D, Vector &Y)
+{
+   const int id = ((DIM)<<8)|(D1D)<<4|(Q1D);
+   static std::unordered_map<int, fMassDiagonal> call =
+   {
+      // 2D, H1 (D1D, Q1D = 2*(D1D-1)) and L2 (D1D-1, Q1D) spaces
+      {0x222,&SmemPAMassAssembleDiagonal2D<2,2>},
+      {0x212,&SmemPAMassAssembleDiagonal2D<1,2>},
+      {0x234,&SmemPAMassAssembleDiagonal2D<3,4>},
+      {0x224,&SmemPAMassAssembleDiagonal2D<2,4>},
+      {0x246,&SmemPAMassAssembleDiagonal2D<4,6>},
+      {0x236,&SmemPAMassAssembleDiagonal2D<3,6>},
+      {0x258,&SmemPAMassAssembleDiagonal2D<5,8>},
+      {0x248,&SmemPAMassAssembleDiagonal2D<4,8>},
+      {0x26A,&SmemPAMassAssembleDiagonal2D<6,10>},
+      {0x25A,&SmemPAMassAssembleDiagonal2D<5,10>},
+      // 3D
+      {0x322,&SmemPAMassAssembleDiagonal3D<2,2>},
+      {0x312,&SmemPAMassAssembleDiagonal3D<1,2>},
+      {0x334,&SmemPAMassAssembleDiagonal3D<3,4>},
+      {0x324,&SmemPAMassAssembleDiagonal3D<2,4>},
+      {0x346,&SmemPAMassAssembleDiagonal3D<4,6>},
+      {0x336,&SmemPAMassAssembleDiagonal3D<3,6>},
+      {0x358,&SmemPAMassAssembleDiagonal3D<5,8>},
+      {0x348,&SmemPAMassAssembleDiagonal3D<4,8>},
+   };
+   if (!call[id])
+   {
+      mfem::out << "Unknown kernel 0x" << std::hex << id << std::endl;
+      MFEM_ABORT("Unknown kernel");
+   }
+   call[id](NE, B, D, Y);
+}
+
 MassPAOperator::MassPAOperator(ParFiniteElementSpace &pfes,
                                const IntegrationRule &ir,
                                Coefficient &Q) :
@@ -86,14 +684,49 @@ MassPAOperator::MassPAOperator(ParFiniteElementSpace &pfes,
    dim(pfes.GetMesh()->Dimension()),
    NE(pfes.GetMesh()->GetNE()),
    vsize(pfes.GetVSize()),
-   pabf(&pfes),
+   fes(pfes),
    ess_tdofs_count(0),
-   ess_tdofs(0)
+   ess_tdofs(0),
+   P(pfes.GetProlongationMatrix()),
+   ER(pfes.GetElementRestriction(ElementDofOrdering::LEXICOGRAPHIC)),
+   maps(&pfes.GetTypicalFE()->GetDofToQuad(ir, DofToQuad::TENSOR)),
+   D1D(maps->ndof),
+   Q1D(maps->nqpt),
+   Xl(vsize), Yl(vsize),
+   Xe(ER->Height()), Ye(ER->Height())
 {
-   pabf.SetAssemblyLevel(AssemblyLevel::PARTIAL);
-   pabf.AddDomainIntegrator(new mfem::MassIntegrator(Q, &ir));
-   pabf.Assemble();
-   pabf.FormSystemMatrix(mfem::Array<int>(), mass);
+   AssemblePA(ir, Q);
+}
+
+// Imported from MFEM, MassIntegrator::AssemblePA().
+void MassPAOperator::AssemblePA(const IntegrationRule &ir, Coefficient &Q)
+{
+   const MemoryType mt = Device::GetDeviceMemoryType();
+   Mesh *mesh = fes.GetMesh();
+   const FiniteElement &el = *fes.GetTypicalFE();
+   const int map_type = el.GetMapType();
+   const int nq = ir.GetNPoints();
+   const GeometricFactors *geom =
+      mesh->GetGeometricFactors(ir, GeometricFactors::DETERMINANTS, mt);
+   pa_data.SetSize(NE*nq, mt);
+
+   QuadratureSpace qs(*mesh, ir);
+   CoefficientVector coeff(Q, qs, CoefficientStorage::COMPRESSED);
+
+   const int NQ = nq;
+   const bool const_c = coeff.Size() == 1;
+   const bool by_val = map_type == FiniteElement::VALUE;
+   const auto W = Reshape(ir.GetWeights().Read(), NQ);
+   const auto J = Reshape(geom->detJ.Read(), NQ, NE);
+   const auto C =
+      const_c ? Reshape(coeff.Read(), 1, 1) : Reshape(coeff.Read(), NQ, NE);
+   auto v = Reshape(pa_data.Write(), NQ, NE);
+   mfem::forall(NQ, NE, [=] MFEM_HOST_DEVICE(int q, int e)
+   {
+      const real_t detJ = J(q, e);
+      const real_t coeff = const_c ? C(0, 0) : C(q, e);
+      v(q, e) = W(q) * coeff * (by_val ? detJ : 1.0 / detJ);
+   });
 }
 
 void MassPAOperator::SetEssentialTrueDofs(Array<int> &dofs)
@@ -117,8 +750,43 @@ void MassPAOperator::EliminateRHS(Vector &b) const
 
 void MassPAOperator::Mult(const Vector &x, Vector &y) const
 {
-   mass->Mult(x, y);
+   MultFull(x, y);
    if (ess_tdofs_count > 0) { y.SetSubVector(ess_tdofs, 0.0); }
+}
+
+void MassPAOperator::MultFull(const Vector &x, Vector &y) const
+{
+   // True dofs -> local dofs -> element dofs, and back (transposed).
+   if (P) { P->Mult(x, Xl); }
+   else { Xl = x; }
+   ER->Mult(Xl, Xe);
+   MassApply(dim, D1D, Q1D, NE, maps->B, pa_data, Xe, Ye);
+   ER->MultTranspose(Ye, Yl);
+   if (P) { P->MultTranspose(Yl, y); }
+   else { y = Yl; }
+}
+
+// Imported from MFEM, ParBilinearForm::AssembleDiagonal() with
+// PABilinearFormExtension::AssembleDiagonal() and
+// MassIntegrator::AssembleDiagonalPA().
+void MassPAOperator::AssembleDiagonal(Vector &diag) const
+{
+   MFEM_ASSERT(diag.Size() == Height(), "Vector for holding diagonal has "
+               "wrong size!");
+   Ye = 0.0;
+   MassAssembleDiagonal(dim, D1D, Q1D, NE, maps->B, pa_data, Ye);
+   const ElementRestriction *H1ER = dynamic_cast<const ElementRestriction*>(ER);
+   if (H1ER) { H1ER->AbsMultTranspose(Ye, Yl); }
+   else { ER->MultTranspose(Ye, Yl); }
+
+   if (IsIdentityProlongation(P)) { diag = Yl; return; }
+   if (fes.Conforming()) { P->MultTranspose(Yl, diag); return; }
+   // For an AMR mesh, a convergent diagonal is assembled with |P^T| d_l,
+   // where |P^T| has the entry-wise absolute values of the conforming
+   // prolongation transpose operator.
+   const HypreParMatrix *HP = dynamic_cast<const HypreParMatrix*>(P);
+   MFEM_VERIFY(HP, "unsupported prolongation matrix type.");
+   HP->AbsMultTranspose(1.0, Yl, 0.0, diag);
 }
 
 ForcePAOperator::ForcePAOperator(const QuadratureData &qdata,
