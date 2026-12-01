@@ -143,54 +143,64 @@ ForcePAOperator::ForcePAOperator(const QuadratureData &qdata,
    H1D2Q(&H1.GetFE(0)->GetDofToQuad(ir, DofToQuad::TENSOR)),
    X(L2sz), Y(H1sz) { }
 
-// Storage of the data passed to the force kernels as fp_t. When fp_t matches
-// real_t, the kernels use the original data directly and no buffer is
-// allocated; otherwise, the data is converted to/from a temporary buffer.
+// Provides the data passed to the force kernels as Array<fp_t>. When fp_t
+// matches real_t, the original data is used directly (possibly through a
+// non-owning alias) and no copy is made; otherwise, the data is converted
+// to/from a temporary array.
 template<typename fp_t>
 class ForceKernelData
 {
    static constexpr bool native = std::is_same<fp_t, real_t>::value;
-   Memory<fp_t> buf;
+   Array<fp_t> arr;
+
+   // Fills arr with the first size entries of mem converted to fp_t.
+   void Convert(const Memory<real_t> &mem, const int size)
+   {
+      const real_t *src = mfem::Read(mem, size);
+      arr.SetSize(size, Device::GetMemoryType());
+      fp_t *dst = arr.Write();
+      mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
+      { dst[i] = static_cast<fp_t>(src[i]); });
+   }
 
 public:
-   ForceKernelData() = default;
-   ForceKernelData(const ForceKernelData&) = delete;
-   ForceKernelData &operator=(const ForceKernelData&) = delete;
-   ~ForceKernelData() { if (!buf.Empty()) { buf.Delete(); } }
-
-   // Returns a (device) read pointer to the first size entries of mem as fp_t.
-   const fp_t *Read(const Memory<real_t> &mem, const int size)
+   // Returns the array a as Array<fp_t>.
+   const Array<fp_t> &Read(const Array<real_t> &a)
    {
-      if constexpr (native) { return mfem::Read(mem, size); }
+      if constexpr (native) { return a; }
       else
       {
-         const real_t *src = mfem::Read(mem, size);
-         buf.New(size, Device::GetMemoryType());
-         fp_t *dst = mfem::Write(buf, size);
-         mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
-         { dst[i] = static_cast<fp_t>(src[i]); });
-         return dst;
+         Convert(a.GetMemory(), a.Size());
+         return arr;
       }
    }
 
-   // Returns a (device) write pointer for the first size entries of mem as
-   // fp_t. The result must be stored back to mem with WriteBack().
-   fp_t *Write(Memory<real_t> &mem, const int size)
+   // Returns the first size entries of mem as Array<fp_t>.
+   const Array<fp_t> &Read(const Memory<real_t> &mem, const int size)
    {
-      if constexpr (native) { return mfem::Write(mem, size); }
-      else
-      {
-         buf.New(size, Device::GetMemoryType());
-         return mfem::Write(buf, size);
-      }
+      if constexpr (native) { arr.NewMemoryAndSize(mem, size, false); }
+      else { Convert(mem, size); }
+      return arr;
    }
 
-   // Stores the result written through Write() into mem.
+   // Returns an Array<fp_t> of the given size for the kernel output. The
+   // result must be stored back to mem with WriteBack().
+   Array<fp_t> &Write(const Memory<real_t> &mem, const int size)
+   {
+      if constexpr (native) { arr.NewMemoryAndSize(mem, size, false); }
+      else { arr.SetSize(size, Device::GetMemoryType()); }
+      return arr;
+   }
+
+   // Stores the result written to the array from Write() into mem.
    void WriteBack(Memory<real_t> &mem, const int size)
    {
-      if constexpr (!native)
+      // The alias was written instead of mem, so update the validity flags
+      // of mem (both share the same host/device pointers).
+      if constexpr (native) { mem.Sync(arr.GetMemory()); }
+      else
       {
-         const fp_t *src = mfem::Read(buf, size);
+         const fp_t *src = arr.Read();
          real_t *dst = mfem::Write(mem, size);
          mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
          { dst[i] = static_cast<real_t>(src[i]); });
@@ -200,20 +210,20 @@ public:
 
 template<typename fp_t, int DIM, int D1D, int Q1D, int L1D, int NBZ = 1>
 static void ForceMult2DKernel(const int NE,
-                              const fp_t *B_,
-                              const fp_t *Bt_,
-                              const fp_t *Gt_,
-                              const fp_t *sJit_,
-                              const fp_t *x, fp_t *y)
+                              const Array<fp_t> &B_,
+                              const Array<fp_t> &Bt_,
+                              const Array<fp_t> &Gt_,
+                              const Array<fp_t> &sJit_,
+                              const Array<fp_t> &x, Array<fp_t> &y)
 {
-   auto b = Reshape(B_, Q1D, L1D);
-   auto bt = Reshape(Bt_, D1D, Q1D);
-   auto gt = Reshape(Gt_, D1D, Q1D);
-   auto sJit = Reshape(sJit_, Q1D, Q1D, NE, DIM, DIM);
-   auto energy = Reshape(x, L1D, L1D, NE);
+   auto b = Reshape(B_.Read(), Q1D, L1D);
+   auto bt = Reshape(Bt_.Read(), D1D, Q1D);
+   auto gt = Reshape(Gt_.Read(), D1D, Q1D);
+   auto sJit = Reshape(sJit_.Read(), Q1D, Q1D, NE, DIM, DIM);
+   auto energy = Reshape(x.Read(), L1D, L1D, NE);
    const fp_t eps1 = std::numeric_limits<fp_t>::epsilon();
    const fp_t eps2 = eps1*eps1;
-   auto velocity = Reshape(y, D1D, D1D, DIM, NE);
+   auto velocity = Reshape(y.Write(), D1D, D1D, DIM, NE);
 
    MFEM_FORALL_2D(e, NE, Q1D, Q1D, 1,
    {
@@ -350,20 +360,20 @@ static void ForceMult2DKernel(const int NE,
 
 template<typename fp_t, int DIM, int D1D, int Q1D, int L1D>
 static void ForceMult3DKernel(const int NE,
-                              const fp_t *B_,
-                              const fp_t *Bt_,
-                              const fp_t *Gt_,
-                              const fp_t *sJit_,
-                              const fp_t *x, fp_t *y)
+                              const Array<fp_t> &B_,
+                              const Array<fp_t> &Bt_,
+                              const Array<fp_t> &Gt_,
+                              const Array<fp_t> &sJit_,
+                              const Array<fp_t> &x, Array<fp_t> &y)
 {
-   auto b = Reshape(B_, Q1D, L1D);
-   auto bt = Reshape(Bt_, D1D, Q1D);
-   auto gt = Reshape(Gt_, D1D, Q1D);
-   auto sJit = Reshape(sJit_, Q1D, Q1D, Q1D, NE, DIM, DIM);
-   auto energy = Reshape(x, L1D, L1D, L1D, NE);
+   auto b = Reshape(B_.Read(), Q1D, L1D);
+   auto bt = Reshape(Bt_.Read(), D1D, Q1D);
+   auto gt = Reshape(Gt_.Read(), D1D, Q1D);
+   auto sJit = Reshape(sJit_.Read(), Q1D, Q1D, Q1D, NE, DIM, DIM);
+   auto energy = Reshape(x.Read(), L1D, L1D, L1D, NE);
    const fp_t eps1 = std::numeric_limits<fp_t>::epsilon();
    const fp_t eps2 = eps1*eps1;
-   auto velocity = Reshape(y, D1D, D1D, D1D, DIM, NE);
+   auto velocity = Reshape(y.Write(), D1D, D1D, D1D, DIM, NE);
 
    MFEM_FORALL_3D(e, NE, Q1D, Q1D, Q1D,
    {
@@ -579,9 +589,9 @@ static void ForceMult2D(const int NE,
    const int vsize = D1D*D1D*DIM*NE;
    ForceMult2DKernel<fp_t, DIM, D1D, Q1D, L1D, NBZ>(
       NE,
-      b.Read(B.GetMemory(), Q1D*L1D),
-      bt.Read(Bt.GetMemory(), D1D*Q1D),
-      gt.Read(Gt.GetMemory(), D1D*Q1D),
+      b.Read(B),
+      bt.Read(Bt),
+      gt.Read(Gt),
       s.Read(sJit.GetMemory(), Q1D*Q1D*NE*DIM*DIM),
       e.Read(x.GetMemory(), L1D*L1D*NE),
       v.Write(y.GetMemory(), vsize));
@@ -600,9 +610,9 @@ static void ForceMult3D(const int NE,
    const int vsize = D1D*D1D*D1D*DIM*NE;
    ForceMult3DKernel<fp_t, DIM, D1D, Q1D, L1D>(
       NE,
-      b.Read(B.GetMemory(), Q1D*L1D),
-      bt.Read(Bt.GetMemory(), D1D*Q1D),
-      gt.Read(Gt.GetMemory(), D1D*Q1D),
+      b.Read(B),
+      bt.Read(Bt),
+      gt.Read(Gt),
       s.Read(sJit.GetMemory(), Q1D*Q1D*Q1D*NE*DIM*DIM),
       e.Read(x.GetMemory(), L1D*L1D*L1D*NE),
       v.Write(y.GetMemory(), vsize));
@@ -664,18 +674,18 @@ void ForcePAOperator::Mult(const Vector &x, Vector &y) const
 
 template<typename fp_t, int DIM, int D1D, int Q1D, int L1D, int NBZ = 1>
 static void ForceMultTranspose2DKernel(const int NE,
-                                       const fp_t *Bt_,
-                                       const fp_t *B_,
-                                       const fp_t *G_,
-                                       const fp_t *sJit_,
-                                       const fp_t *x, fp_t *y)
+                                       const Array<fp_t> &Bt_,
+                                       const Array<fp_t> &B_,
+                                       const Array<fp_t> &G_,
+                                       const Array<fp_t> &sJit_,
+                                       const Array<fp_t> &x, Array<fp_t> &y)
 {
-   auto b = Reshape(B_, Q1D, D1D);
-   auto g = Reshape(G_, Q1D, D1D);
-   auto bt = Reshape(Bt_, L1D, Q1D);
-   auto sJit = Reshape(sJit_, Q1D, Q1D, NE, DIM, DIM);
-   auto velocity = Reshape(x, D1D, D1D, DIM, NE);
-   auto energy = Reshape(y, L1D, L1D, NE);
+   auto b = Reshape(B_.Read(), Q1D, D1D);
+   auto g = Reshape(G_.Read(), Q1D, D1D);
+   auto bt = Reshape(Bt_.Read(), L1D, Q1D);
+   auto sJit = Reshape(sJit_.Read(), Q1D, Q1D, NE, DIM, DIM);
+   auto velocity = Reshape(x.Read(), D1D, D1D, DIM, NE);
+   auto energy = Reshape(y.Write(), L1D, L1D, NE);
 
    MFEM_FORALL_2D(e, NE, Q1D, Q1D, NBZ,
    {
@@ -811,18 +821,19 @@ static void ForceMultTranspose2DKernel(const int NE,
 
 template<typename fp_t, int DIM, int D1D, int Q1D, int L1D>
 static void ForceMultTranspose3DKernel(const int NE,
-                                       const fp_t *Bt_,
-                                       const fp_t *B_,
-                                       const fp_t *G_,
-                                       const fp_t *sJit_,
-                                       const fp_t *v_, fp_t *e_)
+                                       const Array<fp_t> &Bt_,
+                                       const Array<fp_t> &B_,
+                                       const Array<fp_t> &G_,
+                                       const Array<fp_t> &sJit_,
+                                       const Array<fp_t> &v_,
+                                       Array<fp_t> &e_)
 {
-   auto b = Reshape(B_, Q1D, D1D);
-   auto g = Reshape(G_, Q1D, D1D);
-   auto bt = Reshape(Bt_, L1D, Q1D);
-   auto sJit = Reshape(sJit_, Q1D, Q1D, Q1D, NE, DIM, DIM);
-   auto velocity = Reshape(v_, D1D, D1D, D1D, DIM, NE);
-   auto energy = Reshape(e_, L1D, L1D, L1D, NE);
+   auto b = Reshape(B_.Read(), Q1D, D1D);
+   auto g = Reshape(G_.Read(), Q1D, D1D);
+   auto bt = Reshape(Bt_.Read(), L1D, Q1D);
+   auto sJit = Reshape(sJit_.Read(), Q1D, Q1D, Q1D, NE, DIM, DIM);
+   auto velocity = Reshape(v_.Read(), D1D, D1D, D1D, DIM, NE);
+   auto energy = Reshape(e_.Write(), L1D, L1D, L1D, NE);
 
    MFEM_FORALL_3D(e, NE, Q1D, Q1D, Q1D,
    {
@@ -1030,9 +1041,9 @@ static void ForceMultTranspose2D(const int NE,
    const int esize = L1D*L1D*NE;
    ForceMultTranspose2DKernel<fp_t, DIM, D1D, Q1D, L1D, NBZ>(
       NE,
-      bt.Read(Bt.GetMemory(), L1D*Q1D),
-      b.Read(B.GetMemory(), Q1D*D1D),
-      g.Read(G.GetMemory(), Q1D*D1D),
+      bt.Read(Bt),
+      b.Read(B),
+      g.Read(G),
       s.Read(sJit.GetMemory(), Q1D*Q1D*NE*DIM*DIM),
       v.Read(x.GetMemory(), D1D*D1D*DIM*NE),
       e.Write(y.GetMemory(), esize));
@@ -1051,9 +1062,9 @@ static void ForceMultTranspose3D(const int NE,
    const int esize = L1D*L1D*L1D*NE;
    ForceMultTranspose3DKernel<fp_t, DIM, D1D, Q1D, L1D>(
       NE,
-      bt.Read(Bt.GetMemory(), L1D*Q1D),
-      b.Read(B.GetMemory(), Q1D*D1D),
-      g.Read(G.GetMemory(), Q1D*D1D),
+      bt.Read(Bt),
+      b.Read(B),
+      g.Read(G),
       s.Read(sJit.GetMemory(), Q1D*Q1D*Q1D*NE*DIM*DIM),
       v.Read(x.GetMemory(), D1D*D1D*D1D*DIM*NE),
       e.Write(y.GetMemory(), esize));
