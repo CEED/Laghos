@@ -191,14 +191,31 @@ public:
    double GetTimeStepEstimate(const Vector &S) const;
    void ResetTimeStepEstimate() const;
    void ResetQuadratureData() const { qdata_is_current = false; }
-   // Enables precision profiling (of the partially assembled force operator).
+   // Enables precision profiling of the partially assembled force and mass
+   // operators.
    void SetPrecisionProfiling(bool enable)
-   { if (ForcePA) { ForcePA->SetPrecisionProfiling(enable); } }
-   // Element sensitivities collected by the precision profiling.
-   const Vector &GetPrecisionSensitivity() const
    {
-      MFEM_VERIFY(ForcePA, "Precision profiling requires partial assembly!");
+      if (!p_assembly) { return; }
+      ForcePA->SetPrecisionProfiling(enable);
+      VMassPA->SetPrecisionProfiling(enable);
+      EMassPA->SetPrecisionProfiling(enable);
+   }
+   // Element sensitivities collected by the precision profiling of the force,
+   // velocity mass and energy mass operators, respectively.
+   const Vector &GetForcePrecisionSensitivity() const
+   {
+      MFEM_VERIFY(p_assembly, "Precision profiling requires partial assembly!");
       return ForcePA->GetPrecisionSensitivity();
+   }
+   const Vector &GetVMassPrecisionSensitivity() const
+   {
+      MFEM_VERIFY(p_assembly, "Precision profiling requires partial assembly!");
+      return VMassPA->GetPrecisionSensitivity();
+   }
+   const Vector &GetEMassPrecisionSensitivity() const
+   {
+      MFEM_VERIFY(p_assembly, "Precision profiling requires partial assembly!");
+      return EMassPA->GetPrecisionSensitivity();
    }
 
    // The density values, which are stored only at some quadrature points,

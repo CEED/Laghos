@@ -661,14 +661,18 @@ int main(int argc, char *argv[])
                                                 cg_tol, cg_max_iter, ftz_tol,
                                                 order_q);
 
-   // Piecewise-constant field of the element precision sensitivities, the
-   // maximum over the force kernel calls in the last measured time step.
+   // Piecewise-constant fields of the element precision sensitivities of the
+   // force, velocity mass and energy mass operators: the maximum over the
+   // kernel calls in the last measured time step.
    L2_FECollection L0FEC(0, dim);
    ParFiniteElementSpace L0FESpace(&pmesh, &L0FEC);
-   ParGridFunction sens_gf(&L0FESpace);
-   sens_gf = 0.0;
+   ParGridFunction sens_f_gf(&L0FESpace), sens_v_gf(&L0FESpace),
+                   sens_e_gf(&L0FESpace);
+   sens_f_gf = 0.0;
+   sens_v_gf = 0.0;
+   sens_e_gf = 0.0;
 
-   socketstream vis_rho, vis_v, vis_e, vis_sens;
+   socketstream vis_rho, vis_v, vis_e, vis_sens_f, vis_sens_v, vis_sens_e;
    char vishost[] = "localhost";
    int  visport   = 19916;
 
@@ -708,7 +712,14 @@ int main(int argc, char *argv[])
       visit_dc.RegisterField("Density",  &rho_gf);
       visit_dc.RegisterField("Velocity", &v_gf);
       visit_dc.RegisterField("Specific Internal Energy", &e_gf);
-      if (prec_prof) { visit_dc.RegisterField("Precision Sensitivity", &sens_gf); }
+      if (prec_prof)
+      {
+         visit_dc.RegisterField("Force Precision Sensitivity", &sens_f_gf);
+         visit_dc.RegisterField("Velocity Mass Precision Sensitivity",
+                                &sens_v_gf);
+         visit_dc.RegisterField("Energy Mass Precision Sensitivity",
+                                &sens_e_gf);
+      }
       visit_dc.SetCycle(0);
       visit_dc.SetTime(0.0);
       visit_dc.Save();
@@ -861,7 +872,12 @@ int main(int argc, char *argv[])
          MPI_Barrier(pmesh.GetComm());
 
          if (visualization || visit || gfprint) { hydro.ComputeDensity(rho_gf); }
-         if (prec_prof) { sens_gf = hydro.GetPrecisionSensitivity(); }
+         if (prec_prof)
+         {
+            sens_f_gf = hydro.GetForcePrecisionSensitivity();
+            sens_v_gf = hydro.GetVMassPrecisionSensitivity();
+            sens_e_gf = hydro.GetEMassPrecisionSensitivity();
+         }
          if (visualization)
          {
             int Wx = 0, Wy = 0; // window position
@@ -882,9 +898,22 @@ int main(int argc, char *argv[])
             Wx += offx;
             if (prec_prof)
             {
-               hydrodynamics::VisualizeField(vis_sens, vishost, visport,
-                                             sens_gf, "Precision Sensitivity",
-                                             Wx, Wy, Ww, Wh);
+               // Second row of windows.
+               int Px = 0, Py = Wh + 40;
+               hydrodynamics::VisualizeField(vis_sens_f, vishost, visport,
+                                             sens_f_gf,
+                                             "Force Precision Sensitivity",
+                                             Px, Py, Ww, Wh);
+               Px += offx;
+               hydrodynamics::VisualizeField(vis_sens_v, vishost, visport,
+                                             sens_v_gf,
+                                             "Velocity Mass Precision Sensitivity",
+                                             Px, Py, Ww, Wh);
+               Px += offx;
+               hydrodynamics::VisualizeField(vis_sens_e, vishost, visport,
+                                             sens_e_gf,
+                                             "Energy Mass Precision Sensitivity",
+                                             Px, Py, Ww, Wh);
             }
          }
 
@@ -1011,7 +1040,9 @@ int main(int argc, char *argv[])
    {
       vis_v.close();
       vis_e.close();
-      vis_sens.close();
+      vis_sens_f.close();
+      vis_sens_v.close();
+      vis_sens_e.close();
    }
 
 #ifdef LAGHOS_USE_CALIPER

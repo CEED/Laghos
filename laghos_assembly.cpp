@@ -96,35 +96,101 @@ constexpr int NBZ3D(int MDQ)
 }
 } // namespace mass
 
-template<int D1D, int Q1D, int NBZ>
+// Provides the data passed to the PA kernels as Array<fp_t>. When fp_t
+// matches real_t, the original data is used directly (possibly through a
+// non-owning alias) and no copy is made; otherwise, the data is converted
+// to/from a temporary array.
+template<typename fp_t>
+class KernelData
+{
+   static constexpr bool native = std::is_same<fp_t, real_t>::value;
+   Array<fp_t> arr;
+
+   // Fills arr with the first size entries of mem converted to fp_t.
+   void Convert(const Memory<real_t> &mem, const int size)
+   {
+      const real_t *src = mfem::Read(mem, size);
+      arr.SetSize(size, Device::GetMemoryType());
+      fp_t *dst = arr.Write();
+      mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
+      { dst[i] = static_cast<fp_t>(src[i]); });
+   }
+
+public:
+   // Returns the array a as Array<fp_t>.
+   const Array<fp_t> &Read(const Array<real_t> &a)
+   {
+      if constexpr (native) { return a; }
+      else
+      {
+         Convert(a.GetMemory(), a.Size());
+         return arr;
+      }
+   }
+
+   // Returns the first size entries of mem as Array<fp_t>.
+   const Array<fp_t> &Read(const Memory<real_t> &mem, const int size)
+   {
+      if constexpr (native) { arr.NewMemoryAndSize(mem, size, false); }
+      else { Convert(mem, size); }
+      return arr;
+   }
+
+   // Returns an Array<fp_t> of the given size for the kernel output. The
+   // result must be stored back to mem with WriteBack().
+   Array<fp_t> &Write(const Memory<real_t> &mem, const int size)
+   {
+      if constexpr (native) { arr.NewMemoryAndSize(mem, size, false); }
+      else { arr.SetSize(size, Device::GetMemoryType()); }
+      return arr;
+   }
+
+   // Stores the result written to the array from Write() into mem.
+   void WriteBack(Memory<real_t> &mem, const int size)
+   {
+      // The alias was written instead of mem, so update the validity flags
+      // of mem (both share the same host/device pointers).
+      if constexpr (native) { mem.Sync(arr.GetMemory()); }
+      else
+      {
+         const fp_t *src = arr.Read();
+         real_t *dst = mfem::Write(mem, size);
+         mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
+         { dst[i] = static_cast<real_t>(src[i]); });
+      }
+   }
+};
+
+
+template<typename fp_t, int D1D, int Q1D, int NBZ>
 MFEM_HOST_DEVICE inline
 void SmemPAMassApply2D_Element(const int e,
                                const int NE,
-                               const real_t *b_,
-                               const real_t *d_,
-                               const real_t *x_,
-                               real_t *y_)
+                               const fp_t *b_,
+                               const fp_t *d_,
+                               const fp_t *x_,
+                               fp_t *y_)
 {
    constexpr int MQ1 = Q1D;
    constexpr int MD1 = D1D;
    constexpr int MDQ = (MQ1 > MD1) ? MQ1 : MD1;
 
-   auto b = ConstDeviceMatrix(b_, Q1D, D1D);
-   auto D = ConstDeviceCube(d_, Q1D, Q1D, NE);
-   auto x = ConstDeviceCube(x_, D1D, D1D, NE);
-   auto Y = DeviceCube(y_, D1D, D1D, NE);
+   auto b = DeviceTensor<2,const fp_t>(b_, Q1D, D1D);
+   auto D = DeviceTensor<3,const fp_t>(d_, Q1D, Q1D, NE);
+   auto x = DeviceTensor<3,const fp_t>(x_, D1D, D1D, NE);
+   auto Y = DeviceTensor<3,fp_t>(y_, D1D, D1D, NE);
 
    const int tidz = MFEM_THREAD_ID(z);
 
-   MFEM_SHARED real_t BBt[MQ1*MD1];
-   real_t (*B)[MD1] = (real_t (*)[MD1]) BBt;
-   real_t (*Bt)[MQ1] = (real_t (*)[MQ1]) BBt;
-   MFEM_SHARED real_t sm0[NBZ][MDQ*MDQ];
-   MFEM_SHARED real_t sm1[NBZ][MDQ*MDQ];
-   real_t (*X)[MD1] = (real_t (*)[MD1]) (sm0 + tidz);
-   real_t (*DQ)[MQ1] = (real_t (*)[MQ1]) (sm1 + tidz);
-   real_t (*QQ)[MQ1] = (real_t (*)[MQ1]) (sm0 + tidz);
-   real_t (*QD)[MD1] = (real_t (*)[MD1]) (sm1 + tidz);
+   MFEM_SHARED fp_t BBt[MQ1*MD1];
+   fp_t (*B)[MD1] = (fp_t (*)[MD1]) BBt;
+   fp_t (*Bt)[MQ1] = (fp_t (*)[MQ1]) BBt;
+   MFEM_SHARED fp_t sm0[NBZ][MDQ*MDQ];
+   MFEM_SHARED fp_t sm1[NBZ][MDQ*MDQ];
+   fp_t (*X)[MD1] = (fp_t (*)[MD1]) (sm0 + tidz);
+   fp_t (*DQ)[MQ1] = (fp_t (*)[MQ1]) (sm1 + tidz);
+   fp_t (*QQ)[MQ1] = (fp_t (*)[MQ1]) (sm0 + tidz);
+   fp_t (*QD)[MD1] = (fp_t (*)[MD1]) (sm1 + tidz);
 
    MFEM_FOREACH_THREAD(dy,y,D1D)
    {
@@ -148,7 +214,7 @@ void SmemPAMassApply2D_Element(const int e,
    {
       MFEM_FOREACH_THREAD(qx,x,Q1D)
       {
-         real_t dq = 0.0;
+         fp_t dq = 0.0;
          for (int dx = 0; dx < D1D; ++dx)
          {
             dq += X[dy][dx] * B[qx][dx];
@@ -161,7 +227,7 @@ void SmemPAMassApply2D_Element(const int e,
    {
       MFEM_FOREACH_THREAD(qx,x,Q1D)
       {
-         real_t qq = 0.0;
+         fp_t qq = 0.0;
          for (int dy = 0; dy < D1D; ++dy)
          {
             qq += DQ[dy][qx] * B[qy][dy];
@@ -185,7 +251,7 @@ void SmemPAMassApply2D_Element(const int e,
    {
       MFEM_FOREACH_THREAD(dx,x,D1D)
       {
-         real_t dq = 0.0;
+         fp_t dq = 0.0;
          for (int qx = 0; qx < Q1D; ++qx)
          {
             dq += QQ[qy][qx] * Bt[dx][qx];
@@ -198,7 +264,7 @@ void SmemPAMassApply2D_Element(const int e,
    {
       MFEM_FOREACH_THREAD(dx,x,D1D)
       {
-         real_t dd = 0.0;
+         fp_t dd = 0.0;
          for (int qy = 0; qy < Q1D; ++qy)
          {
             dd += (QD[qy][dx] * Bt[dy][qy]);
@@ -208,10 +274,10 @@ void SmemPAMassApply2D_Element(const int e,
    }
 }
 
-template<int D1D, int Q1D, int TBATCH>
+template<typename fp_t, int D1D, int Q1D, int TBATCH>
 MFEM_HOST_DEVICE inline
-void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
-                               const real_t *d_, const real_t *x_, real_t *y_)
+void SmemPAMassApply3D_Element(const int e, const int NE, const fp_t *b_,
+                               const fp_t *d_, const fp_t *x_, fp_t *y_)
 {
    static_assert(TBATCH > 0, "TBATCH must be positive");
 #if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
@@ -226,22 +292,22 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    constexpr int MD1 = D1D;
    constexpr int MDQ = (MQ1 > MD1) ? MQ1 : MD1;
 
-   auto b = ConstDeviceMatrix(b_, Q1D, D1D);
-   auto d = DeviceTensor<4,const real_t>(d_, Q1D, Q1D, Q1D, NE);
-   auto x = DeviceTensor<4,const real_t>(x_, D1D, D1D, D1D, NE);
-   auto y = DeviceTensor<4,real_t>(y_, D1D, D1D, D1D, NE);
+   auto b = DeviceTensor<2,const fp_t>(b_, Q1D, D1D);
+   auto d = DeviceTensor<4,const fp_t>(d_, Q1D, Q1D, Q1D, NE);
+   auto x = DeviceTensor<4,const fp_t>(x_, D1D, D1D, D1D, NE);
+   auto y = DeviceTensor<4,fp_t>(y_, D1D, D1D, D1D, NE);
 
-   MFEM_SHARED real_t sDQ[MQ1*MD1];
-   real_t (*B)[MD1] = (real_t (*)[MD1]) sDQ;
-   real_t (*Bt)[MQ1] = (real_t (*)[MQ1]) sDQ;
-   MFEM_SHARED real_t sm0[tbatch][MDQ*MDQ*MDQ];
-   MFEM_SHARED real_t sm1[tbatch][MDQ*MDQ*MDQ];
-   real_t (*X)[MD1][MD1]   = (real_t (*)[MD1][MD1]) (sm0+tidz);
-   real_t (*DDQ)[MD1][MQ1] = (real_t (*)[MD1][MQ1]) (sm1+tidz);
-   real_t (*DQQ)[MQ1][MQ1] = (real_t (*)[MQ1][MQ1]) (sm0+tidz);
-   real_t (*QQQ)[MQ1][MQ1] = (real_t (*)[MQ1][MQ1]) (sm1+tidz);
-   real_t (*QQD)[MQ1][MD1] = (real_t (*)[MQ1][MD1]) (sm0+tidz);
-   real_t (*QDD)[MD1][MD1] = (real_t (*)[MD1][MD1]) (sm1+tidz);
+   MFEM_SHARED fp_t sDQ[MQ1*MD1];
+   fp_t (*B)[MD1] = (fp_t (*)[MD1]) sDQ;
+   fp_t (*Bt)[MQ1] = (fp_t (*)[MQ1]) sDQ;
+   MFEM_SHARED fp_t sm0[tbatch][MDQ*MDQ*MDQ];
+   MFEM_SHARED fp_t sm1[tbatch][MDQ*MDQ*MDQ];
+   fp_t (*X)[MD1][MD1]   = (fp_t (*)[MD1][MD1]) (sm0+tidz);
+   fp_t (*DDQ)[MD1][MQ1] = (fp_t (*)[MD1][MQ1]) (sm1+tidz);
+   fp_t (*DQQ)[MQ1][MQ1] = (fp_t (*)[MQ1][MQ1]) (sm0+tidz);
+   fp_t (*QQQ)[MQ1][MQ1] = (fp_t (*)[MQ1][MQ1]) (sm1+tidz);
+   fp_t (*QQD)[MQ1][MD1] = (fp_t (*)[MQ1][MD1]) (sm0+tidz);
+   fp_t (*QDD)[MD1][MD1] = (fp_t (*)[MD1][MD1]) (sm1+tidz);
    MFEM_FOREACH_THREAD(dy, y, D1D)
    {
       MFEM_FOREACH_THREAD(dx, x, D1D)
@@ -266,7 +332,7 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    {
       MFEM_FOREACH_THREAD(qx, x, Q1D)
       {
-         real_t u[D1D];
+         fp_t u[D1D];
          MFEM_UNROLL(MD1)
          for (int dz = 0; dz < D1D; dz++)
          {
@@ -293,7 +359,7 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    {
       MFEM_FOREACH_THREAD(qx, x, Q1D)
       {
-         real_t u[D1D];
+         fp_t u[D1D];
          MFEM_UNROLL(MD1)
          for (int dz = 0; dz < D1D; dz++)
          {
@@ -320,7 +386,7 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    {
       MFEM_FOREACH_THREAD(qx, x, Q1D)
       {
-         real_t u[Q1D];
+         fp_t u[Q1D];
          MFEM_UNROLL(MQ1)
          for (int qz = 0; qz < Q1D; qz++)
          {
@@ -355,7 +421,7 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    {
       MFEM_FOREACH_THREAD(dx, x, D1D)
       {
-         real_t u[Q1D];
+         fp_t u[Q1D];
          MFEM_UNROLL(MQ1)
          for (int qz = 0; qz < Q1D; ++qz)
          {
@@ -382,7 +448,7 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    {
       MFEM_FOREACH_THREAD(dx, x, D1D)
       {
-         real_t u[Q1D];
+         fp_t u[Q1D];
          MFEM_UNROLL(MQ1)
          for (int qz = 0; qz < Q1D; ++qz)
          {
@@ -409,7 +475,7 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
    {
       MFEM_FOREACH_THREAD(dx, x, D1D)
       {
-         real_t u[D1D];
+         fp_t u[D1D];
          MFEM_UNROLL(MD1)
          for (int dz = 0; dz < D1D; ++dz)
          {
@@ -435,12 +501,12 @@ void SmemPAMassApply3D_Element(const int e, const int NE, const real_t *b_,
 }
 
 // Shared memory PA Mass Apply 2D kernel
-template<int D1D, int Q1D>
-static void SmemPAMassApply2D(const int NE,
-                              const Array<real_t> &b_,
-                              const Vector &d_,
-                              const Vector &x_,
-                              Vector &y_)
+template<typename fp_t, int D1D, int Q1D>
+static void SmemPAMassApply2DKernel(const int NE,
+                                    const Array<fp_t> &b_,
+                                    const Array<fp_t> &d_,
+                                    const Array<fp_t> &x_,
+                                    Array<fp_t> &y_)
 {
    static constexpr int NBZ = mass::NBZ(D1D);
    const auto b = b_.Read();
@@ -449,17 +515,17 @@ static void SmemPAMassApply2D(const int NE,
    auto Y = y_.Write();
    mfem::forall_2D_batch(NE, Q1D, Q1D, NBZ, [=] MFEM_HOST_DEVICE (int e)
    {
-      SmemPAMassApply2D_Element<D1D,Q1D,NBZ>(e, NE, b, D, x, Y);
+      SmemPAMassApply2D_Element<fp_t,D1D,Q1D,NBZ>(e, NE, b, D, x, Y);
    });
 }
 
 // Shared memory PA Mass Apply 3D kernel
-template<int D1D, int Q1D>
-static void SmemPAMassApply3D(const int NE,
-                              const Array<real_t> &b_,
-                              const Vector &d_,
-                              const Vector &x_,
-                              Vector &y_)
+template<typename fp_t, int D1D, int Q1D>
+static void SmemPAMassApply3DKernel(const int NE,
+                                    const Array<fp_t> &b_,
+                                    const Array<fp_t> &d_,
+                                    const Array<fp_t> &x_,
+                                    Array<fp_t> &y_)
 {
    static constexpr int TBATCH = mass::NBZ3D(D1D >= Q1D ? D1D : Q1D);
    const auto b = b_.Read();
@@ -469,13 +535,48 @@ static void SmemPAMassApply3D(const int NE,
    mfem::forall_2D_batch<Q1D * Q1D * TBATCH>(NE, Q1D, Q1D, TBATCH,
                                              [=] MFEM_HOST_DEVICE(int e)
    {
-      SmemPAMassApply3D_Element<D1D, Q1D, TBATCH>(e, NE, b, d, x, y);
+      SmemPAMassApply3D_Element<fp_t, D1D, Q1D, TBATCH>(e, NE, b, d, x, y);
    });
+}
+
+template<typename fp_t, int D1D, int Q1D>
+static void SmemPAMassApply2D(const int NE,
+                              const Array<real_t> &B,
+                              const Vector &D,
+                              const Vector &x, Vector &y)
+{
+   KernelData<fp_t> b, d, xe, ye;
+   const int ysize = D1D*D1D*NE;
+   SmemPAMassApply2DKernel<fp_t, D1D, Q1D>(
+      NE,
+      b.Read(B),
+      d.Read(D.GetMemory(), Q1D*Q1D*NE),
+      xe.Read(x.GetMemory(), D1D*D1D*NE),
+      ye.Write(y.GetMemory(), ysize));
+   ye.WriteBack(y.GetMemory(), ysize);
+}
+
+template<typename fp_t, int D1D, int Q1D>
+static void SmemPAMassApply3D(const int NE,
+                              const Array<real_t> &B,
+                              const Vector &D,
+                              const Vector &x, Vector &y)
+{
+   KernelData<fp_t> b, d, xe, ye;
+   const int ysize = D1D*D1D*D1D*NE;
+   SmemPAMassApply3DKernel<fp_t, D1D, Q1D>(
+      NE,
+      b.Read(B),
+      d.Read(D.GetMemory(), Q1D*Q1D*Q1D*NE),
+      xe.Read(x.GetMemory(), D1D*D1D*D1D*NE),
+      ye.Write(y.GetMemory(), ysize));
+   ye.WriteBack(y.GetMemory(), ysize);
 }
 
 typedef void (*fMassApply)(const int NE, const Array<real_t> &B,
                            const Vector &D, const Vector &X, Vector &Y);
 
+template<typename fp_t>
 static void MassApply(const int DIM, const int D1D, const int Q1D,
                       const int NE, const Array<real_t> &B,
                       const Vector &D, const Vector &X, Vector &Y)
@@ -484,16 +585,16 @@ static void MassApply(const int DIM, const int D1D, const int Q1D,
    static std::unordered_map<int, fMassApply> call =
    {
       // 2D, H1 (D1D, Q1D = 2*(D1D-1)) and L2 (D1D-1, Q1D) spaces
-      {0x222,&SmemPAMassApply2D<2,2>}, {0x212,&SmemPAMassApply2D<1,2>},
-      {0x234,&SmemPAMassApply2D<3,4>}, {0x224,&SmemPAMassApply2D<2,4>},
-      {0x246,&SmemPAMassApply2D<4,6>}, {0x236,&SmemPAMassApply2D<3,6>},
-      {0x258,&SmemPAMassApply2D<5,8>}, {0x248,&SmemPAMassApply2D<4,8>},
-      {0x26A,&SmemPAMassApply2D<6,10>}, {0x25A,&SmemPAMassApply2D<5,10>},
+      {0x222,&SmemPAMassApply2D<fp_t,2,2>}, {0x212,&SmemPAMassApply2D<fp_t,1,2>},
+      {0x234,&SmemPAMassApply2D<fp_t,3,4>}, {0x224,&SmemPAMassApply2D<fp_t,2,4>},
+      {0x246,&SmemPAMassApply2D<fp_t,4,6>}, {0x236,&SmemPAMassApply2D<fp_t,3,6>},
+      {0x258,&SmemPAMassApply2D<fp_t,5,8>}, {0x248,&SmemPAMassApply2D<fp_t,4,8>},
+      {0x26A,&SmemPAMassApply2D<fp_t,6,10>}, {0x25A,&SmemPAMassApply2D<fp_t,5,10>},
       // 3D
-      {0x322,&SmemPAMassApply3D<2,2>}, {0x312,&SmemPAMassApply3D<1,2>},
-      {0x334,&SmemPAMassApply3D<3,4>}, {0x324,&SmemPAMassApply3D<2,4>},
-      {0x346,&SmemPAMassApply3D<4,6>}, {0x336,&SmemPAMassApply3D<3,6>},
-      {0x358,&SmemPAMassApply3D<5,8>}, {0x348,&SmemPAMassApply3D<4,8>},
+      {0x322,&SmemPAMassApply3D<fp_t,2,2>}, {0x312,&SmemPAMassApply3D<fp_t,1,2>},
+      {0x334,&SmemPAMassApply3D<fp_t,3,4>}, {0x324,&SmemPAMassApply3D<fp_t,2,4>},
+      {0x346,&SmemPAMassApply3D<fp_t,4,6>}, {0x336,&SmemPAMassApply3D<fp_t,3,6>},
+      {0x358,&SmemPAMassApply3D<fp_t,5,8>}, {0x348,&SmemPAMassApply3D<fp_t,4,8>},
    };
    if (!call[id])
    {
@@ -693,7 +794,10 @@ MassPAOperator::MassPAOperator(ParFiniteElementSpace &pfes,
    D1D(maps->ndof),
    Q1D(maps->nqpt),
    Xl(vsize), Yl(vsize),
-   Xe(ER->Height()), Ye(ER->Height())
+   Xe(ER->Height()), Ye(ER->Height()),
+   prof_name(dynamic_cast<const L2_FECollection*>(pfes.FEColl()) ?
+             "Mass (L2)" : "Mass (H1)"),
+   prof(*pfes.GetParMesh(), NE)
 {
    AssemblePA(ir, Q);
 }
@@ -760,7 +864,13 @@ void MassPAOperator::MultFull(const Vector &x, Vector &y) const
    if (P) { P->Mult(x, Xl); }
    else { Xl = x; }
    ER->Mult(Xl, Xe);
-   MassApply(dim, D1D, Q1D, NE, maps->B, pa_data, Xe, Ye);
+   MassApply<double>(dim, D1D, Q1D, NE, maps->B, pa_data, Xe, Ye);
+   if (prof.Enabled())
+   {
+      Rf.SetSize(Ye.Size());
+      MassApply<float>(dim, D1D, Q1D, NE, maps->B, pa_data, Xe, Rf);
+      prof.Profile(prof_name, Xe, Ye, Rf);
+   }
    ER->MultTranspose(Ye, Yl);
    if (P) { P->MultTranspose(Yl, y); }
    else { y = Yl; }
@@ -809,72 +919,8 @@ ForcePAOperator::ForcePAOperator(const QuadratureData &qdata,
    L2sz(L2.GetFE(0)->GetDof() * NE),
    L2D2Q(&L2.GetFE(0)->GetDofToQuad(ir, DofToQuad::TENSOR)),
    H1D2Q(&H1.GetFE(0)->GetDofToQuad(ir, DofToQuad::TENSOR)),
-   X(L2sz), Y(H1sz) { }
-
-// Provides the data passed to the force kernels as Array<fp_t>. When fp_t
-// matches real_t, the original data is used directly (possibly through a
-// non-owning alias) and no copy is made; otherwise, the data is converted
-// to/from a temporary array.
-template<typename fp_t>
-class ForceKernelData
-{
-   static constexpr bool native = std::is_same<fp_t, real_t>::value;
-   Array<fp_t> arr;
-
-   // Fills arr with the first size entries of mem converted to fp_t.
-   void Convert(const Memory<real_t> &mem, const int size)
-   {
-      const real_t *src = mfem::Read(mem, size);
-      arr.SetSize(size, Device::GetMemoryType());
-      fp_t *dst = arr.Write();
-      mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
-      { dst[i] = static_cast<fp_t>(src[i]); });
-   }
-
-public:
-   // Returns the array a as Array<fp_t>.
-   const Array<fp_t> &Read(const Array<real_t> &a)
-   {
-      if constexpr (native) { return a; }
-      else
-      {
-         Convert(a.GetMemory(), a.Size());
-         return arr;
-      }
-   }
-
-   // Returns the first size entries of mem as Array<fp_t>.
-   const Array<fp_t> &Read(const Memory<real_t> &mem, const int size)
-   {
-      if constexpr (native) { arr.NewMemoryAndSize(mem, size, false); }
-      else { Convert(mem, size); }
-      return arr;
-   }
-
-   // Returns an Array<fp_t> of the given size for the kernel output. The
-   // result must be stored back to mem with WriteBack().
-   Array<fp_t> &Write(const Memory<real_t> &mem, const int size)
-   {
-      if constexpr (native) { arr.NewMemoryAndSize(mem, size, false); }
-      else { arr.SetSize(size, Device::GetMemoryType()); }
-      return arr;
-   }
-
-   // Stores the result written to the array from Write() into mem.
-   void WriteBack(Memory<real_t> &mem, const int size)
-   {
-      // The alias was written instead of mem, so update the validity flags
-      // of mem (both share the same host/device pointers).
-      if constexpr (native) { mem.Sync(arr.GetMemory()); }
-      else
-      {
-         const fp_t *src = arr.Read();
-         real_t *dst = mfem::Write(mem, size);
-         mfem::forall(size, [=] MFEM_HOST_DEVICE (int i)
-         { dst[i] = static_cast<real_t>(src[i]); });
-      }
-   }
-};
+   X(L2sz), Y(H1sz),
+   prof(*h1.GetParMesh(), NE) { }
 
 template<typename fp_t, int DIM, int D1D, int Q1D, int L1D, int NBZ = 1>
 static void ForceMult2DKernel(const int NE,
@@ -1253,7 +1299,7 @@ static void ForceMult2D(const int NE,
                         const DenseTensor &sJit,
                         const Vector &x, Vector &y)
 {
-   ForceKernelData<fp_t> b, bt, gt, s, e, v;
+   KernelData<fp_t> b, bt, gt, s, e, v;
    const int vsize = D1D*D1D*DIM*NE;
    ForceMult2DKernel<fp_t, DIM, D1D, Q1D, L1D, NBZ>(
       NE,
@@ -1274,7 +1320,7 @@ static void ForceMult3D(const int NE,
                         const DenseTensor &sJit,
                         const Vector &x, Vector &y)
 {
-   ForceKernelData<fp_t> b, bt, gt, s, e, v;
+   KernelData<fp_t> b, bt, gt, s, e, v;
    const int vsize = D1D*D1D*D1D*DIM*NE;
    ForceMult3DKernel<fp_t, DIM, D1D, Q1D, L1D>(
       NE,
@@ -1336,13 +1382,13 @@ void ForcePAOperator::Mult(const Vector &x, Vector &y) const
    ForceMult<double>(dim, D1D, Q1D, L1D, D1D, NE,
                      L2D2Q->B, H1D2Q->Bt, H1D2Q->Gt,
                      qdata.stressJinvT, X, Y);
-   if (prec_prof)
+   if (prof.Enabled())
    {
       Rf.SetSize(H1sz);
       ForceMult<float>(dim, D1D, Q1D, L1D, D1D, NE,
                        L2D2Q->B, H1D2Q->Bt, H1D2Q->Gt,
                        qdata.stressJinvT, X, Rf);
-      ProfilePrecision("Force Mult", X, Y, Rf);
+      prof.Profile("Force Mult", X, Y, Rf);
    }
    H1R->MultTranspose(Y, y);
 }
@@ -1712,7 +1758,7 @@ static void ForceMultTranspose2D(const int NE,
                                  const DenseTensor &sJit,
                                  const Vector &x, Vector &y)
 {
-   ForceKernelData<fp_t> bt, b, g, s, v, e;
+   KernelData<fp_t> bt, b, g, s, v, e;
    const int esize = L1D*L1D*NE;
    ForceMultTranspose2DKernel<fp_t, DIM, D1D, Q1D, L1D, NBZ>(
       NE,
@@ -1733,7 +1779,7 @@ static void ForceMultTranspose3D(const int NE,
                                  const DenseTensor &sJit,
                                  const Vector &x, Vector &y)
 {
-   ForceKernelData<fp_t> bt, b, g, s, v, e;
+   KernelData<fp_t> bt, b, g, s, v, e;
    const int esize = L1D*L1D*L1D*NE;
    ForceMultTranspose3DKernel<fp_t, DIM, D1D, Q1D, L1D>(
       NE,
@@ -1792,21 +1838,20 @@ void ForcePAOperator::MultTranspose(const Vector &x, Vector &y) const
    ForceMultTranspose<double>(dim, D1D, Q1D, L1D, NE,
                               L2D2Q->Bt, H1D2Q->B, H1D2Q->G,
                               qdata.stressJinvT, Y, X);
-   if (prec_prof)
+   if (prof.Enabled())
    {
       Rf.SetSize(L2sz);
       ForceMultTranspose<float>(dim, D1D, Q1D, L1D, NE,
                                 L2D2Q->Bt, H1D2Q->B, H1D2Q->G,
                                 qdata.stressJinvT, Y, Rf);
-      ProfilePrecision("Force MultTranspose", Y, X, Rf);
+      prof.Profile("Force MultTranspose", Y, X, Rf);
    }
    if (L2R) { L2R->MultTranspose(X, y); }
    else { y = X; }
 }
 
-void ForcePAOperator::ProfilePrecision(const char *name, const Vector &in,
-                                       const Vector &out_d,
-                                       const Vector &out_f) const
+void PrecisionProfiler::Profile(const char *name, const Vector &in,
+                                const Vector &out_d, const Vector &out_f)
 {
    // Element-level relative difference: the l2 norm of the difference of the
    // element output vectors, divided by the mean absolute value of the
@@ -1836,8 +1881,7 @@ void ForcePAOperator::ProfilePrecision(const char *name, const Vector &in,
       if (rel < loc_min.val) { loc_min.val = rel; e_min = e; }
    }
 
-   const ParMesh *pmesh = H1.GetParMesh();
-   const MPI_Comm comm = pmesh->GetComm();
+   const MPI_Comm comm = pmesh.GetComm();
    int rank;
    MPI_Comm_rank(comm, &rank);
    loc_max.rank = loc_min.rank = rank;
@@ -1846,8 +1890,8 @@ void ForcePAOperator::ProfilePrecision(const char *name, const Vector &in,
    MPI_Allreduce(&loc_min, &glob_min, 1, MPI_DOUBLE_INT, MPI_MINLOC, comm);
 
    // Global element numbers, sent from the ranks owning the elements.
-   long long ge_max = (e_max >= 0) ? pmesh->GetGlobalElementNum(e_max) : -1;
-   long long ge_min = (e_min >= 0) ? pmesh->GetGlobalElementNum(e_min) : -1;
+   long long ge_max = (e_max >= 0) ? pmesh.GetGlobalElementNum(e_max) : -1;
+   long long ge_min = (e_min >= 0) ? pmesh.GetGlobalElementNum(e_min) : -1;
    MPI_Bcast(&ge_max, 1, MPI_LONG_LONG, glob_max.rank, comm);
    MPI_Bcast(&ge_min, 1, MPI_LONG_LONG, glob_min.rank, comm);
 

@@ -90,6 +90,32 @@ public:
                                        DenseMatrix &elmat);
 };
 
+// Precision profiling of PA kernels: compares the double and float results
+// of a kernel per element and reports the elements with the highest and lowest
+// relative difference (sensitivity). The per-element maximum is collected
+// since the profiling was last enabled.
+class PrecisionProfiler
+{
+   const ParMesh &pmesh;
+   const int NE;
+   bool enabled = false;
+   Vector sens;
+public:
+   PrecisionProfiler(const ParMesh &pmesh, int NE) : pmesh(pmesh), NE(NE) { }
+   // Enabling the profiling resets the collected element sensitivities.
+   void Enable(bool enable)
+   {
+      enabled = enable;
+      if (enable) { sens.SetSize(NE); sens = 0.0; }
+   }
+   bool Enabled() const { return enabled; }
+   const Vector &GetSensitivity() const { return sens; }
+   // Compares the element vectors out_d (double) and out_f (float) computed
+   // from the element vector in.
+   void Profile(const char *name, const Vector &in,
+                const Vector &out_d, const Vector &out_f);
+};
+
 // Performs partial assembly for the force operator.
 class ForcePAOperator : public Operator
 {
@@ -103,12 +129,8 @@ private:
    const DofToQuad *L2D2Q, *H1D2Q;
    mutable Vector X, Y;
    // Precision profiling: compare the double and float kernel results.
-   bool prec_prof = false;
+   mutable PrecisionProfiler prof;
    mutable Vector Rf; // float result
-   // Per-element maximum of the sensitivities since profiling was enabled.
-   mutable Vector sens;
-   void ProfilePrecision(const char *name, const Vector &in,
-                         const Vector &out_d, const Vector &out_f) const;
 public:
    ForcePAOperator(const QuadratureData&,
                    ParFiniteElementSpace&,
@@ -120,13 +142,10 @@ public:
    // and float precision and reports the elements with the highest and lowest
    // relative difference of the results.
    // Enabling the profiling resets the collected element sensitivities.
-   void SetPrecisionProfiling(bool enable)
-   {
-      prec_prof = enable;
-      if (enable) { sens.SetSize(NE); sens = 0.0; }
-   }
+   void SetPrecisionProfiling(bool enable) { prof.Enable(enable); }
    // Element sensitivities collected since profiling was last enabled.
-   const Vector &GetPrecisionSensitivity() const { return sens; }
+   const Vector &GetPrecisionSensitivity() const
+   { return prof.GetSensitivity(); }
 };
 
 // Performs partial assembly for the velocity mass matrix.
@@ -145,6 +164,10 @@ private:
    Vector pa_data;
    mutable Vector Xl, Yl, Xe, Ye;
    void AssemblePA(const IntegrationRule &ir, Coefficient &Q);
+   // Precision profiling: compare the double and float kernel results.
+   const char *prof_name;
+   mutable PrecisionProfiler prof;
+   mutable Vector Rf; // float result
 public:
    MassPAOperator(ParFiniteElementSpace&, const IntegrationRule&, Coefficient&);
    virtual void Mult(const Vector&, Vector&) const;
@@ -155,6 +178,14 @@ public:
    virtual void AssembleDiagonal(Vector &diag) const;
    virtual void SetEssentialTrueDofs(Array<int>&);
    virtual void EliminateRHS(Vector&) const;
+   // When enabled, every Mult/MultFull also runs the kernels in double and
+   // float precision and reports the elements with the highest and lowest
+   // relative difference of the results.
+   // Enabling the profiling resets the collected element sensitivities.
+   void SetPrecisionProfiling(bool enable) { prof.Enable(enable); }
+   // Element sensitivities collected since profiling was last enabled.
+   const Vector &GetPrecisionSensitivity() const
+   { return prof.GetSensitivity(); }
 };
 
 } // namespace hydrodynamics
