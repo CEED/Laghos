@@ -1869,7 +1869,7 @@ void PrecisionProfiler::Profile(const Vector &in,
          diff += d * d;
       }
       for (int i = 0; i < in_sz; i++) { avg += fabs(x[e*in_sz + i]); }
-      diff = sqrt(diff);
+      diff = sqrt(diff / out_sz);
       avg /= in_sz;
       const double rel = (avg > 0.0) ? diff / avg :
                          (diff > 0.0 ? HUGE_VAL : 0.0);
