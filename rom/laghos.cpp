@@ -2067,8 +2067,9 @@ int main(int argc, char *argv[])
                     }
                 }
 
+                // No basis change after the final step.
                 if (usingWindows && window_par >= windowTol*twep[romOptions.window]
-                        && romOptions.window < numWindows-1)
+                        && romOptions.window < numWindows-1 && !last_step)
                 {
                     romOptions.window++;
                     outfile_tw_steps << ti << "\n";
