@@ -1713,6 +1713,9 @@ int main(int argc, char *argv[])
                 romS_old = romS;
                 ode_solver->Step(romS, t, dt);
 
+                // Exclude the romS file output from the time loop timing.
+                timeLoopTimer.Stop();
+
                 // save ROM solution to a file.
                 // TODO: it needs to be save in the format of HDF5 format
                 // TODO: how about parallel version? introduce rank in filename
@@ -1731,6 +1734,7 @@ int main(int argc, char *argv[])
                     romS.Print(outfile_romS, 1);
                 }
                 outfile_romS.close();
+                timeLoopTimer.Start();
 
                 if (!romOptions.hyperreduce)
                 {
