@@ -346,7 +346,7 @@ struct TaylorGreenLagrangianObjectiveQFunction
    using mat = matd_t<DIM>;
 
    real_t final_time;
-   bool terminal;
+   real_t terminal;
 
    MFEM_HOST_DEVICE inline
    void operator()(const dvec &x, const dvec &v, const dscalar_t &energy,
@@ -359,11 +359,11 @@ struct TaylorGreenLagrangianObjectiveQFunction
          initial_x, time, final_time, lambda_x, lambda_v, lambda_e,
          running_x, running_v, running_e);
       const real_t material_measure = det(J0) * weight;
-      value = (terminal ? lambda_e : running_e) * energy;
+      value = (terminal != 0.0 ? lambda_e : running_e) * energy;
       for (int i = 0; i < DIM; i++)
       {
-         value += (terminal ? lambda_x(i) : running_x(i)) * x(i) +
-                  (terminal ? lambda_v(i) : running_v(i)) * v(i);
+         value += (terminal != 0.0 ? lambda_x(i) : running_x(i)) * x(i) +
+                  (terminal != 0.0 ? lambda_v(i) : running_v(i)) * v(i);
       }
       value *= material_measure;
    }
@@ -409,7 +409,7 @@ std::shared_ptr<DifferentiableOperator> CreateLagrangianObjective(
            INTERNAL_ENERGY> {};
       TaylorGreenLagrangianObjectiveQFunction<2> qf
       {
-         final_time, terminal
+         final_time, terminal ? 1.0 : 0.0
       };
       objective->AddDomainIntegrator<
       backend_t, future::DerivativeKernels::ApplyTranspose>(
