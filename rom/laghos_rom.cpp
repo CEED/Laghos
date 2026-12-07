@@ -268,7 +268,8 @@ void MapBoundaryAttributesToSampleMesh(const int rank, const int nprocs,
         f2be = smesh->GetFaceToBdrElMap();
 
         MFEM_VERIFY(f2be.Size() == smesh->GetNumFaces(), "");
-        MFEM_VERIFY(nbe < smesh->GetNumFaces(), "");
+        // A sample mesh without interior faces is valid.
+        MFEM_VERIFY(nbe <= smesh->GetNumFaces(), "");
 
         for (int e=0; e<smesh->GetNE(); ++e)
         {
