@@ -1,0 +1,56 @@
+#!/bin/bash
+# Reproductive Gresho run for BEQP.
+# Old-job settings (mesh, refinement, orders, cfl, time horizon).
+# Run from code/new/rom, e.g.
+#   tests/mytests/reproductive/gresho_beqp.sh \
+#     > tests/mytests/reproductive/gresho_beqp.out 2>&1
+
+set -e
+
+P="-p 4 -m data/square_gresho.mesh -rs 4 -ok 2 -ot 1 -cfl 0.35"
+P="$P -s 7 -tf 0.4 -vs 1000"
+RUN="srun"
+TYPE="eqp"
+OUT="gresho_beqp"
+# Ranks for stages 1, 2, 3, 5 (stage 4 is always 1).
+NP=1
+# Snapshot capacity of the offline stage.
+# About 2x the expected count (2 snapshots per time step).
+SDIM=3000
+# The merge takes NWINSAMP+1 new snapshots per window.
+# NWINSAMP=9 matches the old jobs' 10 samples (5 steps) per window.
+NWINSAMP=9
+
+OS_OFF="-romos -rostype load"  # offline and merge
+OS_ON="-romos -rostype load"   # online prep / online hr / restore
+
+# 1. Offline
+$RUN -n $NP laghos -o $OUT $P -offline -romsns $OS_OFF \
+     -rpar 0 -sample-stages -sdim $SDIM -writesol \
+     -visit --visitfilename fom
+
+# 2. Merge
+$RUN -n $NP ./merge -o $OUT -nset 1 -romsns $OS_OFF -eqp \
+     -nwinsamp $NWINSAMP -ef 0.9999
+
+# Number of windows produced by the merge (one twp line per window).
+NWIN=$(wc -l < run/$OUT/twp.csv | tr -d ' ')
+echo "Windows: $NWIN"
+# Guard: -nwin 0 would fail confusingly in every later stage.
+if [ "$NWIN" -lt 1 ]; then
+  echo "ERROR: run/$OUT/twp.csv is empty; merge produced no windows" >&2
+  exit 1
+fi
+
+# 3. Online prep (parallel)
+$RUN -n $NP laghos -o $OUT $P -online -romhrprep -romsns \
+     $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE -lqnnls -maxnnls 500
+
+# 4. Online: always -n 1.
+# The sample mesh lives on rank 0 and -n>1 deadlocks in readSP.
+$RUN -n 1 laghos -o $OUT $P -online -romhr -romsns \
+     $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE -lqnnls
+
+# 5. Restore
+$RUN -n $NP laghos -o $OUT $P -restore -soldiff -romsns \
+     $OS_ON -nwin $NWIN -hrsamptype $TYPE -visit --visitfilename rom
