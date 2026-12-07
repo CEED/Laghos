@@ -109,10 +109,8 @@ int laghos(int argc, char *argv[])
    bool gpu_aware_mpi = false;
    bool tg_adjoint_check = false;
    bool tg_lagrangian_manufactured_adjoint_check = false;
-   real_t tg_adjoint_dt = 1e-3;
    real_t tg_adjoint_fd_epsilon = 1e-6;
    bool tg_adjoint_fd_check = false;
-   int tg_adjoint_steps = 5;
    int tg_checkpoint_interval = 5;
    int dev = 0;
 
@@ -188,22 +186,18 @@ int laghos(int argc, char *argv[])
                   "--no-gpu-aware-mpi", "Enable GPU aware MPI communications.");
    args.AddOption(&tg_adjoint_check, "-tga", "--tg-adjoint-check", "-no-tga",
                   "--no-tg-adjoint-check",
-                  "Verify fixed-step RK2Avg Taylor-Green adjoint integration.");
+                  "Verify Taylor-Green discrete-adjoint integration.");
    args.AddOption(&tg_lagrangian_manufactured_adjoint_check, "-tgam-l",
                   "--tg-lagrangian-manufactured-adjoint-check", "-no-tgam-l",
                   "--no-tg-lagrangian-manufactured-adjoint-check",
                   "Measure the direct Lagrangian Taylor-Green "
                   "manufactured-adjoint error.");
-   args.AddOption(&tg_adjoint_dt, "-tga-dt", "--tg-adjoint-dt",
-                  "Fixed time step for the Taylor-Green adjoint check.");
    args.AddOption(&tg_adjoint_fd_epsilon, "-tga-fd-eps",
                   "--tg-adjoint-fd-epsilon",
                   "Centered finite-difference epsilon for the adjoint check.");
    args.AddOption(&tg_adjoint_fd_check, "-tga-fd", "--tg-adjoint-fd-check",
                   "-no-tga-fd", "--no-tg-adjoint-fd-check",
                   "Enable finite-difference adjoint verification.");
-   args.AddOption(&tg_adjoint_steps, "-tga-steps", "--tg-adjoint-steps",
-                  "Number of fixed time steps in the adjoint check.");
    args.AddOption(&tg_checkpoint_interval, "-tga-cp-interval",
                   "--tg-adjoint-checkpoint-interval",
                   "Save an adjoint checkpoint every n steps.");
@@ -522,22 +516,22 @@ int laghos(int argc, char *argv[])
             hydrodynamics::VerifyTaylorGreenLagrangianManufacturedAdjoint(
                H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf, mat_gf,
                S, ir, hydro_options.qfunction_backend, ode_solver_type,
-               *hydro, tg_adjoint_dt, tg_adjoint_steps);
+               *hydro, t_final);
       }
       else if (ode_solver_type == 4)
       {
          passed = hydrodynamics::VerifyTaylorGreenRK4Adjoint(
                      H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
-                     mat_gf, S, *hydro, tg_adjoint_dt,
-                     tg_adjoint_fd_epsilon, tg_adjoint_steps,
+                     mat_gf, S, *hydro, t_final,
+                     tg_adjoint_fd_epsilon,
                      tg_adjoint_fd_check);
       }
       else
       {
          passed = hydrodynamics::VerifyTaylorGreenRK2AvgAdjoint(
                      H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
-                     mat_gf, S, *hydro, tg_adjoint_dt,
-                     tg_adjoint_fd_epsilon, tg_adjoint_steps,
+                     mat_gf, S, *hydro, t_final,
+                     tg_adjoint_fd_epsilon,
                      tg_checkpoint_interval, tg_adjoint_fd_check,
                      visualization);
       }
@@ -730,21 +724,25 @@ int laghos(int argc, char *argv[])
             if (Mpi::Root()) { out << "Increasing dt: " << dt << std::endl; }
          }
       }
-      // else if (dt_est < dt) // explicit.
-      // {
-      //    // Repeat (solve again) with a decreased time step - decrease of the
-      //    // time estimate suggests appearance of oscillations.
-      //    dt *= 0.85;
-      //    if (dt < std::numeric_limits<real_t>::epsilon())
-      //    { MFEM_ABORT("The time step crashed!"); }
-      //    t = t_old;
-      //    S = S_old;
-      //    hydro->ResetQuadratureData();
-      //    last_step = false;
-      //    if (Mpi::Root()) { out << "Repeating step " << ti << std::endl; }
-      //    if (results) { results->repeats++; }
-      //    ti--; continue;
-      // }
+      else if ((ode_solver_type == 4 || ode_solver_type == 7) && dt_est < dt)
+      {
+         // Repeat (solve again) with a decreased time step - decrease of the
+         // time estimate suggests appearance of oscillations.
+         dt *= 0.85;
+         if (dt < std::numeric_limits<real_t>::epsilon())
+         { MFEM_ABORT("The time step crashed!"); }
+         t = t_old;
+         S = S_old;
+         hydro->ResetQuadratureData();
+         last_step = false;
+         if (Mpi::Root())
+         {
+            out << "Repeating step " << ti << " with dt: " << dt << "."
+                << std::endl;
+         }
+         if (results) { results->repeats++; }
+         ti--; continue;
+      }
 
       // Record the dt that advanced t. A larger estimate grows the next step.
       const real_t dt_taken = dt;

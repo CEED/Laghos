@@ -94,6 +94,43 @@ MFEM_HOST_DEVICE void JacobiEllipticSmallArgument(
    }
 }
 
+MFEM_HOST_DEVICE void JacobiElliptic(
+   const ReferenceJet2 &parameter, real_t argument,
+   ReferenceJet2 &sn, ReferenceJet2 &cn, ReferenceJet2 &dn)
+{
+   // Evaluate a long argument by composing short increments with the Jacobi
+   // addition formulas. Each increment stays in the range where the analytic
+   // power series above is accurate to roundoff.
+   constexpr real_t max_increment = M_PI / 20.0;
+   int increments = static_cast<int>(std::ceil(std::abs(argument) /
+                                               max_increment));
+   increments = increments > 0 ? increments : 1;
+   ReferenceJet2 sn_increment, cn_increment, dn_increment;
+   JacobiEllipticSmallArgument(parameter, argument / increments,
+                               sn_increment, cn_increment, dn_increment);
+
+   sn = 0.0;
+   cn = 1.0;
+   dn = 1.0;
+   for (int i = 0; i < increments; i++)
+   {
+      const ReferenceJet2 denominator =
+         1.0 - parameter * sn * sn * sn_increment * sn_increment;
+      const ReferenceJet2 sn_next =
+         (sn * cn_increment * dn_increment +
+          sn_increment * cn * dn) / denominator;
+      const ReferenceJet2 cn_next =
+         (cn * cn_increment - sn * sn_increment * dn * dn_increment) /
+         denominator;
+      const ReferenceJet2 dn_next =
+         (dn * dn_increment - parameter * sn * sn_increment * cn *
+          cn_increment) / denominator;
+      sn = sn_next;
+      cn = cn_next;
+      dn = dn_next;
+   }
+}
+
 MFEM_HOST_DEVICE void ExactTaylorGreenTrajectory(
    const ReferenceJet2 initial_x[2], real_t time, ReferenceJet2 x[2])
 {
@@ -131,8 +168,7 @@ MFEM_HOST_DEVICE void ExactTaylorGreenTrajectory(
    const ReferenceJet2 cn_initial = sin_x * cos_y / modulus;
    const ReferenceJet2 dn_initial = sin_x;
    ReferenceJet2 sn_time, cn_time, dn_time;
-   JacobiEllipticSmallArgument(parameter, M_PI * time,
-                               sn_time, cn_time, dn_time);
+   JacobiElliptic(parameter, M_PI * time, sn_time, cn_time, dn_time);
    const ReferenceJet2 denominator =
       1.0 - parameter * sn_initial * sn_initial * sn_time * sn_time;
    const ReferenceJet2 sn =
@@ -514,14 +550,12 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    int qfunction_backend,
    int ode_solver_type,
    LagrangianHydroOperator &hydro,
-   real_t dt,
-   int num_steps)
+   real_t final_time)
 {
-   MFEM_VERIFY(dt > 0.0 && num_steps > 0,
-               "manufactured-adjoint time step and step count must be positive");
+   MFEM_VERIFY(final_time > 0.0,
+               "manufactured-adjoint final time must be positive");
    MFEM_VERIFY(ode_solver_type == 4 || ode_solver_type == 7,
                "manufactured adjoint supports only RK4 (4) and RK2Avg (7)");
-   const real_t final_time = dt * num_steps;
    const int h1_size = H1.GetTrueVSize();
    const int l2_size = L2.GetTrueVSize();
 
@@ -557,14 +591,14 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    {
       ComputeTaylorGreenRK4Adjoint(
          H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-         initial_state, hydro, dt, num_steps, terminal_gradient,
+         initial_state, hydro, final_time, terminal_gradient,
          running_gradient, gradient);
    }
    else
    {
       ComputeTaylorGreenRK2AvgAdjoint(
          H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-         initial_state, hydro, dt, num_steps, terminal_gradient,
+         initial_state, hydro, final_time, terminal_gradient,
          running_gradient, gradient);
    }
    TaylorGreenAdjointState adjoint_fields(h1_size, l2_size);
@@ -599,9 +633,8 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
           << "  elements                         = " << global_elements << '\n'
           << "  H1 true dofs                     = " << global_h1_size << '\n'
           << "  L2 true dofs                     = " << global_l2_size << '\n'
-          << "  time integrator                  = "
+          << "  time integrator                  = CFL-adaptive "
           << (ode_solver_type == 4 ? "RK4" : "RK2Avg") << '\n'
-          << "  dt                               = " << dt << '\n'
           << "  final time                       = " << final_time << '\n'
           << "  initial coordinate-adjoint error = " << x_error << '\n'
           << "  initial velocity-adjoint error   = " << v_error << '\n'

@@ -27,8 +27,9 @@ using TaylorGreenObjectiveGradient =
    std::function<void(const TaylorGreenAdjointState &, real_t,
                       TaylorGreenAdjointState &)>;
 
-/// Integrate Taylor--Green with fixed-step RK2Avg and backpropagate a
-/// terminal objective plus a trapezoidal-in-time running objective.
+/// Integrate Taylor--Green to final_time with CFL-adaptive RK2Avg and
+/// backpropagate a terminal objective plus a trapezoidal-in-time running
+/// objective through the fixed schedule of accepted steps.
 void ComputeTaylorGreenRK2AvgAdjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
@@ -38,15 +39,15 @@ void ComputeTaylorGreenRK2AvgAdjoint(
    const ParGridFunction &material,
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
-   real_t dt,
-   int num_steps,
+   real_t final_time,
    const TaylorGreenObjectiveGradient &terminal_gradient,
    const TaylorGreenObjectiveGradient &running_gradient,
    TaylorGreenAdjointState &initial_gradient,
    TaylorGreenAdjointState *final_state = nullptr);
 
-/// Integrate Taylor--Green with fixed-step classical RK4 and backpropagate a
-/// terminal objective plus an RK4-quadrature running objective.
+/// Integrate Taylor--Green to final_time with CFL-adaptive classical RK4
+/// and backpropagate a terminal objective plus an RK4-quadrature running
+/// objective through the fixed schedule of accepted steps.
 void ComputeTaylorGreenRK4Adjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
@@ -56,15 +57,15 @@ void ComputeTaylorGreenRK4Adjoint(
    const ParGridFunction &material,
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
-   real_t dt,
-   int num_steps,
+   real_t final_time,
    const TaylorGreenObjectiveGradient &terminal_gradient,
    const TaylorGreenObjectiveGradient &running_gradient,
    TaylorGreenAdjointState &initial_gradient,
    TaylorGreenAdjointState *final_state = nullptr);
 
-/// Verify the discrete adjoint of fixed-step RK2Avg Taylor--Green integration.
-/// This check requires no viscosity.
+/// Verify the discrete adjoint of CFL-adaptive RK2Avg Taylor--Green
+/// integration, holding the accepted time-step schedule fixed during
+/// differentiation. This check requires no viscosity.
 bool VerifyTaylorGreenRK2AvgAdjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
@@ -74,15 +75,15 @@ bool VerifyTaylorGreenRK2AvgAdjoint(
    const ParGridFunction &material,
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
-   real_t dt,
+   real_t final_time,
    real_t fd_epsilon,
-   int num_steps,
    int checkpoint_interval,
    bool finite_difference_check,
    bool visualization);
 
-/// Verify the discrete adjoint of fixed-step classical RK4 Taylor--Green
-/// integration. This check requires no viscosity.
+/// Verify the discrete adjoint of CFL-adaptive classical RK4 Taylor--Green
+/// integration, holding the accepted time-step schedule fixed during
+/// differentiation. This check requires no viscosity.
 bool VerifyTaylorGreenRK4Adjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
@@ -92,9 +93,8 @@ bool VerifyTaylorGreenRK4Adjoint(
    const ParGridFunction &material,
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
-   real_t dt,
+   real_t final_time,
    real_t fd_epsilon,
-   int num_steps,
    bool finite_difference_check);
 
 } // namespace mfem::hydrodynamics

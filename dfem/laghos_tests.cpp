@@ -539,13 +539,13 @@ TEST_CASE("imp_run_sdv_3d_q21_mid_av7_dtn",
 
 // The makefile runs this parallel-safe adjoint verification with both local
 // and global q-functions.
-TEST_CASE("exp_tgv_2d_five_step_adjoint",
+TEST_CASE("exp_tgv_2d_adaptive_rk2avg_adjoint",
           "[dfem][adj][exp][tgv][2d][q21]")
 {
    std::vector<std::string> args =
    {
       "laghos", "-tga", "-tga-fd", "-rs", "1", "-ov", "2", "-oe", "1",
-      "-qf", qf, "-tga-dt", "1e-3", "-tga-fd-eps", "1e-6"
+      "-qf", qf, "-tf", "5e-3", "-tga-fd-eps", "1e-6"
    };
    std::vector<char *> argv;
    for (auto &a : args) { argv.push_back(&a[0]); }
@@ -553,13 +553,13 @@ TEST_CASE("exp_tgv_2d_five_step_adjoint",
    REQUIRE(RunLaghos(static_cast<int>(argv.size()) - 1, argv.data()) == 0);
 }
 
-TEST_CASE("exp_tgv_2d_five_step_rk4_adjoint",
+TEST_CASE("exp_tgv_2d_adaptive_rk4_adjoint",
           "[dfem][adj][exp][tgv][2d][q21][rk4]")
 {
    std::vector<std::string> args =
    {
       "laghos", "-tga", "-s", "4", "-tga-fd", "-rs", "1",
-      "-ov", "2", "-oe", "1", "-qf", qf, "-tga-dt", "1e-3",
+      "-ov", "2", "-oe", "1", "-qf", qf, "-tf", "5e-3",
       "-tga-fd-eps", "1e-6"
    };
    std::vector<char *> argv;

@@ -11,8 +11,8 @@ namespace mfem::hydrodynamics
 
 class LagrangianHydroOperator;
 
-/// Run a fixed-step Taylor--Green manufactured-adjoint convergence sample
-/// with an exact adjoint and objective.
+/// Run a CFL-adaptive RK2Avg or RK4 Taylor--Green manufactured-adjoint
+/// convergence sample with an exact adjoint and objective.
 bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
@@ -25,7 +25,6 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    int qfunction_backend,
    int ode_solver_type,
    LagrangianHydroOperator &hydro,
-   real_t dt,
-   int num_steps);
+   real_t final_time);
 
 } // namespace mfem::hydrodynamics

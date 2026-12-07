@@ -19,10 +19,16 @@
 Let $u_n=(x_n,v_n,e_n)$ denote the discrete state at time step $n$,
 $p$ denote the optimization parameters, and
 $R(u,p)$ denote the right-hand side of $\frac{du}{dt}=R(u,p)$.
-For a fixed time step $\Delta t$, define the discrete forward operator $F_n$ by
+For an accepted time step $\Delta t_n$, define the discrete forward operator
+$F_n$ by
 \begin{equation}
-  u_{n+1}=F_n(u_n,p)=u_n+\Delta t\,R(u_n,p).
+  u_{n+1}=F_n(u_n,p)=u_n+\Delta t_n R(u_n,p).
 \end{equation}
+
+With adaptive time stepping, the forward calculation first determines the
+sequence of accepted step sizes.  Rejected trial steps affect that sequence
+but do not belong to the discrete trajectory.  The reverse calculation holds
+the accepted sequence fixed and differentiates the accepted maps $F_n$.
 
 \noindent
 If $J(u_N,p)$ is the final objective, then the terminal discrete adjoint is:
@@ -35,7 +41,7 @@ For $n=N-1,\ldots,0$, we have:
 \boxed{\lambda_n =
 \left(\frac{\partial F_n}{\partial u_n}\right)^T\lambda_{n+1}
 =\lambda_{n+1}
-+\Delta t
++\Delta t_n
 \left(\frac{\partial R}{\partial u_n}\right)^T\lambda_{n+1}.}
 \end{equation}
 
@@ -475,6 +481,14 @@ trajectory in Equation~\eqref{eq:exact-lagrangian-flow-map} and define
 \end{equation}
 This defines the running-objective gradient entirely from analytic fields.
 It contains no numerical Laghos residual.
+Here $\mathcal A$ is evaluated along the exact primal solution.  In
+Equation~\eqref{eq:direct-lagrangian-transpose}, its coefficients therefore
+use $x^\star$, $v^\star$, $e^\star$,
+$G^\star=\nabla_{x^0}x^\star$, $(G^\star)^{-T}$,
+$f^\star(x^\star)$, and their required derivatives.  Thus, although the
+resulting objective is linear in $u$, the constructed $g$ contains the full
+first-order linearization of the nonlinear Lagrangian equations along the
+exact Taylor--Green trajectory.
 
 \subsection{Analytic objective used by the implementation}
 
@@ -499,47 +513,53 @@ not.
 The implementation evaluates the exact flow map, its deformation gradient,
 and the material derivatives needed in
 Equation~\eqref{eq:direct-lagrangian-transpose} directly from the analytic
-formulas.  Jacobi addition identities reduce the evaluation at
-$q_0-\pi t$ to known values at $q_0$ and Jacobi functions at the small
-argument $\pi t$.  The latter are evaluated to roundoff by their analytic
-power series.  This is numerical evaluation of a closed-form function, not
-time integration of the reference trajectory.  Most importantly, neither
-the discrete Laghos residual $R_h$ nor its derivative is used to construct
-$g$; dFEM is used only to backpropagate the numerical Laghos time steps.
+formulas.  The argument $\pi t$ is split into increments no larger than
+$\pi/20$; the Jacobi functions for each increment are evaluated to roundoff
+by their analytic power series and combined with Jacobi addition identities.
+A final addition identity combines these values with the known values at
+$q_0$ to evaluate the flow map at $q_0-\pi t$.  This is numerical evaluation
+of a closed-form function, not time integration of the reference trajectory.
+Most importantly, neither the discrete Laghos residual $R_h$ nor its
+derivative is used to construct $g$; dFEM is used only to backpropagate the
+numerical Laghos time steps.
 
 \subsection{Time discretization of the running objective}
 
 The time integral in the manufactured objective must be discretized
-consistently with the forward method.  For RK2Avg, the trapezoidal rule gives
+consistently with the forward method.  For RK2Avg, the trapezoidal rule on the
+accepted time-step schedule gives
 \[
- J_h=J_T(u_N)+\Delta t\left[
- \frac12L(u_0,0)+\sum_{n=1}^{N-1}L(u_n,t_n)
- +\frac12L(u_N,T)\right].
+ J_h=J_T(u_N)+\sum_{n=0}^{N-1}\frac{\Delta t_n}{2}
+ \left[L(u_n,t_n)+L(u_{n+1},t_{n+1})\right].
 \]
 If $\mathcal T_n^{\mathrm{RK2Avg}}$ denotes one complete RK2Avg step, the
 terminal value and backward recurrence become
 \[
  \lambda_N=\left(\frac{\partial J_T}{\partial u_N}\right)^T
- +\frac{\Delta t}{2}
+ +\frac{\Delta t_{N-1}}{2}
  \left(\frac{\partial L(u_N,T)}{\partial u_N}\right)^T,
 \]
 \[
  \lambda_n=
  \left(\frac{\partial\mathcal T_n^{\mathrm{RK2Avg}}}
  {\partial u_n}\right)^T\lambda_{n+1}
- +\Delta t\,w_n
- \left(\frac{\partial L(u_n,t_n)}{\partial u_n}\right)^T,
- \qquad w_0=\frac12,\quad w_n=1\quad(n>0).
+ +w_n
+ \left(\frac{\partial L(u_n,t_n)}{\partial u_n}\right)^T.
+\]
+Here
+\[
+ w_0=\frac{\Delta t_0}{2},\qquad
+ w_n=\frac{\Delta t_{n-1}+\Delta t_n}{2},\quad 0<n<N.
 \]
 
 For classical RK4, the running objective is evaluated at the four RK stage
 states with the RK weights:
 \begin{align*}
- J_h=J_T(Y^N)+\Delta t\sum_{n=0}^{N-1}\bigg[&
+ J_h=J_T(Y^N)+\sum_{n=0}^{N-1}\Delta t_n\bigg[&
  \frac16L(Y_1^n,t_n)
- +\frac13L(Y_2^n,t_n+\Delta t/2)\\
- &+\frac13L(Y_3^n,t_n+\Delta t/2)
- +\frac16L(Y_4^n,t_n+\Delta t)\bigg].
+ +\frac13L(Y_2^n,t_n+\Delta t_n/2)\\
+ &+\frac13L(Y_3^n,t_n+\Delta t_n/2)
+ +\frac16L(Y_4^n,t_n+\Delta t_n)\bigg].
 \end{align*}
 The gradient of each stage contribution is inserted into the reverse RK4
 calculation with the same weight.  A trapezoidal approximation of the
@@ -561,32 +581,39 @@ continuous manufactured counterpart.
 
 \subsection{Convergence results}
 
-Space and time are refined together at fixed final time $T=0.05$, beginning
-at spatial refinement level two with $\Delta t=10^{-3}$.  Each additional
-spatial refinement halves $\Delta t$.  The combined error is the quadrature
-sum of the $L^2$ errors in the initial coordinate, velocity, and energy
-adjoints.
+Space and time are refined together at fixed final time $T=0.5$.  No time
+step is prescribed: each forward calculation begins from the native Laghos
+CFL estimate with CFL number $0.5$, repeats rejected attempts, and adapts the
+subsequent steps from the quadrature-data estimate.  The accepted schedule is
+then held fixed during the reverse calculation.  All samples below required
+ten rejected attempts while constructing their schedules.  The combined
+error is the quadrature sum of the $L^2$ errors in the initial coordinate,
+velocity, and energy adjoints.
 
 For a smooth, boundary-compatible adjoint, the Q2--Q1 pair supplies at least
 second-order accuracy in the lowest-order block, while the Q4--Q3 pair
-supplies at least fourth-order accuracy.  Since $\Delta t$ is proportional
-to the mesh size, the RK2Avg and RK4 time errors have those same respective
-orders.  The expected coupled rates are therefore two and four.
+supplies at least fourth-order accuracy.  The CFL schedules refine in
+proportion to the mesh size, so the RK2Avg and RK4 time errors have those same
+respective orders.  The expected asymptotic coupled rates are therefore two
+and four.
 
 For RK2Avg with Q2 velocity/coordinates and Q1 energy, the results are
 \[
 \begin{array}{c|c|c|c}
- \text{refinement} & \Delta t & \text{combined error} &
+ \text{refinement} & \text{accepted steps} & \text{combined error} &
  \text{observed order}\\ \hline
- 2 & 1.0\times10^{-3}  & 2.7204\times10^{-1} & -\\
- 3 & 5.0\times10^{-4}  & 6.6040\times10^{-2} & 2.04\\
- 4 & 2.5\times10^{-4}  & 2.0131\times10^{-2} & 1.71\\
- 5 & 1.25\times10^{-4} & 4.7521\times10^{-3} & 2.08\\
- 6 & 6.25\times10^{-5} & 1.2174\times10^{-3} & 1.96
+ 2 & 36  & 4.1762              & -\\
+ 3 & 68  & 1.3257              & 1.66\\
+ 4 & 135 & 3.1947\times10^{-1} & 2.05\\
+ 5 & 268 & 1.0474\times10^{-1} & 1.61\\
+ 6 & 535 & 3.5686\times10^{-2} & 1.55
 \end{array}
 \]
-The coarse levels are pre-asymptotic, while the finest transitions verify
-the expected second-order coupled behavior.
+The errors decrease on every refinement, but this $T=0.5$ sequence has not
+settled into the expected second-order asymptotic regime by refinement six.
+The coordinate-adjoint error dominates the last two samples.  Consequently,
+these data show convergence but do not by themselves verify a second-order
+asymptotic rate; a finer spatial sequence would be needed for that claim.
 
 This is also consistent with the second-order Taylor--Green study that
 motivates the test.  For its Q2-Q1 discretization without viscosity, that
@@ -594,26 +621,27 @@ study reports successive velocity-error rates $1.59$, $1.81$, $1.72$, and
 $1.98$ on the $8^2$ through $64^2$ meshes.  The measured quantities are not
 identical---the study measures a forward velocity error, whereas the table
 above combines three initial-adjoint errors---so the individual rates need
-not coincide.  The relevant comparison is that both calculations recover
-the expected second-order asymptotic behavior after similar pre-asymptotic
-variation.
+not coincide.  Both calculations exhibit substantial pre-asymptotic
+variation, although the present adjoint sequence has not yet recovered the
+limiting rate on its finest reported transition.
 
 For classical RK4 with Q4 velocity/coordinates and Q3 energy, the results
 are
 \[
 \begin{array}{c|c|c|c}
- \text{refinement} & \Delta t & \text{combined error} &
+ \text{refinement} & \text{accepted steps} & \text{combined error} &
  \text{observed order}\\ \hline
- 2 & 1.0\times10^{-3}  & 2.6529\times10^{-2} & -\\
- 3 & 5.0\times10^{-4}  & 2.5206\times10^{-3} & 3.40\\
- 4 & 2.5\times10^{-4}  & 1.3248\times10^{-4} & 4.25\\
- 5 & 1.25\times10^{-4} & 7.4316\times10^{-6} & 4.16
+ 2 & 68  & 5.1555\times10^{-1} & -\\
+ 3 & 135 & 5.5057\times10^{-2} & 3.23\\
+ 4 & 268 & 3.4524\times10^{-3} & 4.00\\
+ 5 & 535 & 2.5936\times10^{-4} & 3.73
 \end{array}
 \]
-The finest transition verifies the expected fourth-order coupled behavior.
-The direct construction reaches the order of each time integrator.  Thus the
-lower coordinate rates obtained with the quadratically vanishing trial
-function were a boundary-trace compatibility effect, not an inherent
-limitation of the native Lagrangian discrete adjoint.
+After the coarse transition, the rates remain close to the expected
+fourth-order coupled behavior.  Thus the direct construction reaches the
+order of the RK4 discretization.  The lower coordinate rates obtained with
+the quadratically vanishing trial function were a boundary-trace
+compatibility effect, not an inherent limitation of the native Lagrangian
+discrete adjoint.
 
 \end{document}

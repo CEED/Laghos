@@ -178,9 +178,9 @@ static LagrangianHydroOperator *CreateLagrangianHydroOperator(
    }
 
    // Create momentum operator
-   auto momentum_mf =
-      CreateMomentumOperator(DIM, options.qfunction_backend, H1, L2,
-                             material_gf, ir, all_domain_attr, qc);
+   auto momentum_mf = CreateMomentumOperator(DIM, options.qfunction_backend,
+                                             H1, L2, material_gf, ir,
+                                             all_domain_attr, qc);
 
    std::shared_ptr<DifferentiableOperator> momentum_pa;
    {
