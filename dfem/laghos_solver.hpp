@@ -309,7 +309,9 @@ public:
    OperatorJacobiSmoother *Mv_Jprec = nullptr;
    mutable Vector RHSv, rhsv, X, Xvc, K, B, RHSe, rhse;
    mutable CGSolver cg_v, cg_e;
-   mutable Vector source_x, source_e, energy_state, energy_values;
+   mutable Vector source_v, source_rho0, source_x0, source_x,
+           source_material, source_internal_energy, source_e,
+           energy_state, energy_values;
    mutable ParGridFunction density_rhs;
    mutable Vector density_rho0, density_rhs_t, density_rhs_e, density_values;
    mutable DenseMatrix density_mass;
@@ -317,7 +319,7 @@ public:
    mutable Array<int> density_dofs;
    mutable MassIntegrator density_integrator;
    mutable OperatorVectors momentum_vectors{1, 1}, energy_vectors{2, 1};
-   mutable OperatorVectors qdata_vectors{6, 2}, source_vectors{1, 1};
+   mutable OperatorVectors qdata_vectors{6, 2}, source_vectors{6, 1};
    mutable OperatorVectors diagnostic_vectors{3, 1};
    const Options options;
    mutable HydroTimings timing;

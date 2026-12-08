@@ -144,7 +144,47 @@ private:
 
    MultiVector SourceInputFields(const HydroState &state) const
    {
-      return MultiVector{state.x};
+      return StateInputFields(state);
+   }
+
+   void SourceJvp(const HydroState &state, const HydroState &direction,
+                  Vector &result) const
+   {
+      result = 0.0;
+      MultiVector inputs = SourceInputFields(state);
+      for (auto field :
+           {
+              std::pair{COORDINATES, &HydroState::x},
+              std::pair{VELOCITY, &HydroState::v},
+              std::pair{INTERNAL_ENERGY, &HydroState::e}
+           })
+      {
+         Vector part(result.Size());
+         MultiVector output{part};
+         source.GetDerivative(field.first, inputs)->Mult(
+            direction.*field.second, output);
+         result += part;
+      }
+   }
+
+   void SourceVjp(const HydroState &state, Vector &output_lambda,
+                  HydroState &state_lambda) const
+   {
+      MultiVector inputs = SourceInputFields(state);
+      MultiVector source_output_lambda{output_lambda};
+      for (auto field :
+           {
+              std::pair{COORDINATES, &HydroState::x},
+              std::pair{VELOCITY, &HydroState::v},
+              std::pair{INTERNAL_ENERGY, &HydroState::e}
+           })
+      {
+         Vector part((state_lambda.*field.second).Size());
+         MultiVector output{part};
+         source.GetDerivative(field.first, inputs)->MultTranspose(
+            source_output_lambda, output);
+         state_lambda.*field.second += part;
+      }
    }
 
    MultiVector RK2AvgEnergyInputFields(const HydroState &state,
@@ -295,10 +335,7 @@ public:
       }
 
       Vector dsource(L2.GetTrueVSize());
-      MultiVector source_inputs = SourceInputFields(state);
-      MultiVector source_output{dsource};
-      source.GetDerivative(COORDINATES, source_inputs)->Mult(
-         direction.x, source_output);
+      SourceJvp(state, direction, dsource);
       denergy += dsource;
 
       result.x = direction.v;
@@ -341,13 +378,7 @@ public:
          state_lambda.*field.second += energy_part;
       }
 
-      Vector source_x(H1.GetTrueVSize());
-      MultiVector source_inputs = SourceInputFields(state);
-      MultiVector source_output_lambda{energy_lambda};
-      MultiVector source_x_output{source_x};
-      source.GetDerivative(COORDINATES, source_inputs)->MultTranspose(
-         source_output_lambda, source_x_output);
-      state_lambda.x += source_x;
+      SourceVjp(state, energy_lambda, state_lambda);
 
       state_lambda.v += rate_lambda.x;
       state_lambda.v.SetSubVector(essential_velocity_tdofs, 0.0);
@@ -459,10 +490,7 @@ public:
       }
 
       Vector dsource(L2.GetTrueVSize());
-      MultiVector source_inputs = SourceInputFields(state);
-      MultiVector source_output{dsource};
-      source.GetDerivative(COORDINATES, source_inputs)->Mult(
-         state_direction.x, source_output);
+      SourceJvp(state, state_direction, dsource);
       denergy += dsource;
       SolveEnergyMass(denergy, result);
    }
@@ -496,12 +524,7 @@ public:
          state_lambda.*field.second += part;
       }
 
-      Vector source_x(H1.GetTrueVSize());
-      MultiVector source_inputs = SourceInputFields(state);
-      MultiVector source_x_output{source_x};
-      source.GetDerivative(COORDINATES, source_inputs)->MultTranspose(
-         energy_output_lambda, source_x_output);
-      state_lambda.x += source_x;
+      SourceVjp(state, energy_lambda, state_lambda);
    }
 
    void RK2AvgStep(const HydroState &state, real_t dt,
@@ -994,6 +1017,42 @@ public:
 };
 
 } // namespace
+
+void ApplyLagrangianInverseMass(
+   ParFiniteElementSpace &space, bool vector_space,
+   const IntegrationRule &ir, const Array<int> &essential_dofs,
+   const Vector &covector, Vector &field)
+{
+   ConstantCoefficient one(1.0);
+   ParBilinearForm mass(&space);
+   mass.SetAssemblyLevel(AssemblyLevel::LEGACY);
+   if (vector_space)
+   {
+      mass.AddDomainIntegrator(new VectorMassIntegrator(one, &ir));
+   }
+   else
+   {
+      mass.AddDomainIntegrator(new MassIntegrator(one, &ir));
+   }
+   mass.Assemble();
+   mass.Finalize();
+   HypreParMatrix matrix;
+   mass.FormSystemMatrix(essential_dofs, matrix);
+
+   HypreSmoother preconditioner;
+   preconditioner.SetType(HypreSmoother::Jacobi, 1);
+   CGSolver solver(space.GetComm());
+   solver.SetPreconditioner(preconditioner);
+   solver.SetOperator(matrix);
+   solver.SetRelTol(1e-13);
+   solver.SetAbsTol(0.0);
+   solver.SetMaxIter(1000);
+   solver.SetPrintLevel(-1);
+   solver.iterative_mode = false;
+   field.SetSize(covector.Size());
+   field = 0.0;
+   solver.Mult(covector, field);
+}
 
 void ComputeTaylorGreenRK2AvgAdjoint(
    ParFiniteElementSpace &H1,

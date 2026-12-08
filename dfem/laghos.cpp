@@ -58,6 +58,7 @@
 #include "laghos_solver.hpp"
 #include "laghos_tg_adjoint.hpp"
 #include "laghos_tg_lagrangian_manufactured.hpp"
+#include "laghos_tg_weighted_energy_manufactured.hpp"
 #include "laghos_tests.hpp"
 
 using namespace mfem;
@@ -109,6 +110,7 @@ int laghos(int argc, char *argv[])
    bool gpu_aware_mpi = false;
    bool tg_adjoint_check = false;
    bool tg_lagrangian_manufactured_adjoint_check = false;
+   bool tg_weighted_energy_manufactured_adjoint_check = false;
    real_t tg_adjoint_fd_epsilon = 1e-6;
    bool tg_adjoint_fd_check = false;
    int tg_checkpoint_interval = 5;
@@ -192,6 +194,12 @@ int laghos(int argc, char *argv[])
                   "--no-tg-lagrangian-manufactured-adjoint-check",
                   "Measure the direct Lagrangian Taylor-Green "
                   "manufactured-adjoint error.");
+   args.AddOption(&tg_weighted_energy_manufactured_adjoint_check, "-tgam-w",
+                  "--tg-weighted-energy-manufactured-adjoint-check",
+                  "-no-tgam-w",
+                  "--no-tg-weighted-energy-manufactured-adjoint-check",
+                  "Measure the endpoint-only weighted-energy Taylor-Green "
+                  "manufactured-adjoint error.");
    args.AddOption(&tg_adjoint_fd_epsilon, "-tga-fd-eps",
                   "--tg-adjoint-fd-epsilon",
                   "Centered finite-difference epsilon for the adjoint check.");
@@ -211,9 +219,12 @@ int laghos(int argc, char *argv[])
       return 1;
    }
    MFEM_VERIFY(static_cast<int>(tg_adjoint_check) +
-               static_cast<int>(tg_lagrangian_manufactured_adjoint_check) <= 1,
+               static_cast<int>(tg_lagrangian_manufactured_adjoint_check) +
+               static_cast<int>(
+                  tg_weighted_energy_manufactured_adjoint_check) <= 1,
                "select only one Taylor--Green adjoint check");
-   if (tg_adjoint_check || tg_lagrangian_manufactured_adjoint_check)
+   if (tg_adjoint_check || tg_lagrangian_manufactured_adjoint_check ||
+       tg_weighted_energy_manufactured_adjoint_check)
    {
       problem = 0;
       dim = 2;
@@ -507,10 +518,19 @@ int laghos(int argc, char *argv[])
          qc, ir, hydro_options);
    hydro->stage_dt_estimate = dt_min;
 
-   if (tg_adjoint_check || tg_lagrangian_manufactured_adjoint_check)
+   if (tg_adjoint_check || tg_lagrangian_manufactured_adjoint_check ||
+       tg_weighted_energy_manufactured_adjoint_check)
    {
       bool passed;
-      if (tg_lagrangian_manufactured_adjoint_check)
+      if (tg_weighted_energy_manufactured_adjoint_check)
+      {
+         passed = hydrodynamics::
+                  VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
+                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
+                     mat_gf, S, ir, hydro_options.qfunction_backend,
+                     ode_solver_type, *hydro, t_final);
+      }
+      else if (tg_lagrangian_manufactured_adjoint_check)
       {
          passed =
             hydrodynamics::VerifyTaylorGreenLagrangianManufacturedAdjoint(

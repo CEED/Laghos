@@ -27,6 +27,15 @@ using TaylorGreenObjectiveGradient =
    std::function<void(const TaylorGreenAdjointState &, real_t,
                       TaylorGreenAdjointState &)>;
 
+/// Convert a true-dof covector into its L2 field representation.
+void ApplyLagrangianInverseMass(
+   ParFiniteElementSpace &space,
+   bool vector_space,
+   const IntegrationRule &ir,
+   const Array<int> &essential_dofs,
+   const Vector &covector,
+   Vector &field);
+
 /// Integrate Taylor--Green to final_time with CFL-adaptive RK2Avg and
 /// backpropagate a terminal objective plus a trapezoidal-in-time running
 /// objective through the fixed schedule of accepted steps.

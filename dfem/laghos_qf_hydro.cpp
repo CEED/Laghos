@@ -94,10 +94,14 @@ struct HydroQFunctions
    struct TaylorSourceQFunction
    {
       using vecd = vecd_t<DIM, dscalar_t>;
+      using mat = matd_t<DIM>;
       using matd = matd_t<DIM, dscalar_t>;
 
       MFEM_HOST_DEVICE inline
-      void operator()(const vecd &x, const matd &J, const real_t &w,
+      void operator()(const vecd &, const real_t &, const mat &,
+                      const vecd &x, const matd &J, const real_t &,
+                      const dscalar_t &,
+                      const real_t &w,
                       dscalar_t &s) const
       {
          const auto f = 3.0 / 8.0 * M_PI *
@@ -346,12 +350,17 @@ static LagrangianHydroOperator *CreateLagrangianHydroOperator(
    {
       future::tuple taylor_source_kernel_ao =
       {
+         Value<VELOCITY>{},
+         Value<DENSITY0>{},
+         Gradient<COORDINATES0>{},
          Value<COORDINATES>{},
          Gradient<COORDINATES>{},
+         Value<MATERIAL>{},
+         Value<INTERNAL_ENERGY>{},
          Weight{}
       };
       future::tuple taylor_source_kernel_oo = {Value<INTERNAL_ENERGY>{}};
-      std::vector taylor_source_inputs = { FieldDescriptor{COORDINATES, &H1} };
+      std::vector taylor_source_inputs = QDataInputs(H1, L2, material_gf);
       std::vector taylor_source_outputs =
       {
          FieldDescriptor{INTERNAL_ENERGY, &L2}
@@ -360,7 +369,8 @@ static LagrangianHydroOperator *CreateLagrangianHydroOperator(
                             taylor_source_inputs, taylor_source_outputs, mesh);
       typename HydroQFunctions<DIM>::TaylorSourceQFunction
       taylor_source_qf;
-      auto derivatives = std::integer_sequence<size_t, COORDINATES> {};
+      auto derivatives = std::integer_sequence<size_t, COORDINATES, VELOCITY,
+           INTERNAL_ENERGY> {};
       // The implicit solver uses the action; the explicit adjoint uses its
       // transpose.
       taylor_source_mf->AddDomainIntegrator<backend_t,

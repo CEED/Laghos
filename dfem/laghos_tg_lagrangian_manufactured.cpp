@@ -487,42 +487,6 @@ public:
    }
 };
 
-void ApplyLagrangianInverseMass(
-   ParFiniteElementSpace &space, bool vector_space,
-   const IntegrationRule &ir, const Array<int> &essential_dofs,
-   const Vector &covector, Vector &field)
-{
-   ConstantCoefficient one(1.0);
-   ParBilinearForm mass(&space);
-   mass.SetAssemblyLevel(AssemblyLevel::LEGACY);
-   if (vector_space)
-   {
-      mass.AddDomainIntegrator(new VectorMassIntegrator(one, &ir));
-   }
-   else
-   {
-      mass.AddDomainIntegrator(new MassIntegrator(one, &ir));
-   }
-   mass.Assemble();
-   mass.Finalize();
-   HypreParMatrix matrix;
-   mass.FormSystemMatrix(essential_dofs, matrix);
-
-   HypreSmoother preconditioner;
-   preconditioner.SetType(HypreSmoother::Jacobi, 1);
-   CGSolver solver(space.GetComm());
-   solver.SetPreconditioner(preconditioner);
-   solver.SetOperator(matrix);
-   solver.SetRelTol(1e-13);
-   solver.SetAbsTol(0.0);
-   solver.SetMaxIter(1000);
-   solver.SetPrintLevel(-1);
-   solver.iterative_mode = false;
-   field.SetSize(covector.Size());
-   field = 0.0;
-   solver.Mult(covector, field);
-}
-
 void ExactInitialLagrangianVectorAdjoint(const Vector &a, Vector &lambda)
 {
    const real_t phi = std::pow(std::sin(M_PI * a(0)), 6) *

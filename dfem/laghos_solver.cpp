@@ -212,7 +212,12 @@ LagrangianHydroOperator::LagrangianHydroOperator(
    RHSe(L2tsize),
    rhse(L2vsize),
    cg_v(H1.GetComm()), cg_e(L2.GetComm()),
+   source_v(taylor_source ? H1tsize : 0),
+   source_rho0(taylor_source ? L2tsize : 0),
+   source_x0(taylor_source ? H1tsize : 0),
    source_x(taylor_source ? H1tsize : 0),
+   source_material(taylor_source ? material.ParFESpace()->GetTrueVSize() : 0),
+   source_internal_energy(taylor_source ? L2tsize : 0),
    source_e(taylor_source ? L2tsize : 0),
    energy_state(L2tsize, Device::GetDeviceMemoryType()),
    energy_values(L2tsize, Device::GetDeviceMemoryType()),
@@ -225,6 +230,14 @@ LagrangianHydroOperator::LagrangianHydroOperator(
    density_dofs(L2dofs), density_integrator(&ir),
    options(options), timing(options.timings)
 {
+   if (taylor_source)
+   {
+      L2.GetRestrictionMatrix()->Mult(rho0, source_rho0);
+      H1.GetRestrictionMatrix()->Mult(x0, source_x0);
+      material.ParFESpace()->GetRestrictionMatrix()->Mult(material,
+                                                          source_material);
+   }
+
    Mv = new MassPAOperator(H1c, ir, rho0_coeff);
    Me = new MassPAOperator(L2, ir, rho0_coeff);
 
@@ -372,7 +385,7 @@ void LagrangianHydroOperator::SolveEnergy(const Vector &S,
                                           const Vector &velocity,
                                           Vector &dSdt) const
 {
-   Vector x(const_cast<Vector&>(S), 0, H1vsize);
+   auto [x, v, e] = XVE(const_cast<Vector &>(S), H1vsize, L2vsize);
    Vector de(dSdt, 2*H1vsize, L2vsize);
 
    {
@@ -383,8 +396,12 @@ void LagrangianHydroOperator::SolveEnergy(const Vector &S,
 
       if (taylor_source)
       {
+         H1.GetRestrictionMatrix()->Mult(v, source_v);
          H1.GetRestrictionMatrix()->Mult(x, source_x);
-         source_vectors.input.MakeRef(source_x);
+         L2.GetRestrictionMatrix()->Mult(e, source_internal_energy);
+         source_vectors.input.MakeRef(source_v, source_rho0, source_x0,
+                                      source_x, source_material,
+                                      source_internal_energy);
          source_vectors.output.MakeRef(source_e);
          taylor_source_mf->Mult(source_vectors.input, source_vectors.output);
          rhse += source_e;
@@ -707,10 +724,8 @@ void LagrangianHydroOperator::Residual::Mult(const Vector &k, Vector &R) const
 
    if (hydro.taylor_source)
    {
-      hydro.source_vectors.input.MakeRef(ux);
       hydro.source_vectors.output.MakeRef(e_source_t);
-      hydro.taylor_source_mf->Mult(hydro.source_vectors.input,
-                                  hydro.source_vectors.output);
+      hydro.taylor_source_mf->Mult(state, hydro.source_vectors.output);
       Re -= e_source_t;
    }
 
@@ -754,9 +769,8 @@ Operator& LagrangianHydroOperator::Residual::GetGradient(const Vector &k) const
       std::shared_ptr<DerivativeOperator> dTaylorSourcedx;
       if (hydro.taylor_source)
       {
-         hydro.source_vectors.input.MakeRef(ux);
          dTaylorSourcedx = hydro.taylor_source_mf->GetDerivative(
-                             COORDINATES, hydro.source_vectors.input);
+                             COORDINATES, state);
       }
 
       jacobian = std::make_shared<Jacobian>(
