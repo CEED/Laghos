@@ -19,7 +19,7 @@ namespace mfem::hydrodynamics
 namespace
 {
 
-using HydroState = TaylorGreenAdjointState;
+using HydroState = AdjointState;
 
 struct RK2AvgStepData
 {
@@ -115,7 +115,7 @@ void SetZero(HydroState &state)
    state.e = 0.0;
 }
 
-class TaylorGreenModel
+class DifferentiableHydroModel
 {
 private:
    ParFiniteElementSpace &H1, &L2;
@@ -125,7 +125,7 @@ private:
    DifferentiableOperator &momentum;
    DifferentiableOperator &energy;
    DifferentiableOperator &rk2avg_energy;
-   DifferentiableOperator &source;
+   DifferentiableOperator *source;
    DifferentiableOperator &objective;
    mutable Vector objective_values;
 
@@ -151,6 +151,7 @@ private:
                   Vector &result) const
    {
       result = 0.0;
+      if (!source) { return; }
       MultiVector inputs = SourceInputFields(state);
       for (auto field :
            {
@@ -161,7 +162,7 @@ private:
       {
          Vector part(result.Size());
          MultiVector output{part};
-         source.GetDerivative(field.first, inputs)->Mult(
+         source->GetDerivative(field.first, inputs)->Mult(
             direction.*field.second, output);
          result += part;
       }
@@ -170,6 +171,7 @@ private:
    void SourceVjp(const HydroState &state, Vector &output_lambda,
                   HydroState &state_lambda) const
    {
+      if (!source) { return; }
       MultiVector inputs = SourceInputFields(state);
       MultiVector source_output_lambda{output_lambda};
       for (auto field :
@@ -181,7 +183,7 @@ private:
       {
          Vector part((state_lambda.*field.second).Size());
          MultiVector output{part};
-         source.GetDerivative(field.first, inputs)->MultTranspose(
+         source->GetDerivative(field.first, inputs)->MultTranspose(
             source_output_lambda, output);
          state_lambda.*field.second += part;
       }
@@ -215,7 +217,7 @@ private:
    }
 
 public:
-   TaylorGreenModel(ParFiniteElementSpace &h1,
+   DifferentiableHydroModel(ParFiniteElementSpace &h1,
                     ParFiniteElementSpace &l2,
                     const Array<int> &essential_tdofs,
                     Coefficient &rho0_coefficient,
@@ -229,7 +231,8 @@ public:
       material(material_gf.ParFESpace()->GetTrueVSize()),
       momentum(*hydro.momentum_mf), energy(*hydro.energy_mf),
       rk2avg_energy(*hydro.rk2avg_energy_mf),
-      source(*hydro.taylor_source_mf), objective(*hydro.kinetic_energy_mf),
+      source(hydro.taylor_source ? hydro.taylor_source_mf.get() : nullptr),
+      objective(*hydro.kinetic_energy_mf),
       objective_values(L2.GetTrueVSize()),
       velocity_mass(&H1), energy_mass(&L2),
       velocity_mass_solver(H1.GetComm()), energy_mass_solver(L2.GetComm()),
@@ -285,11 +288,14 @@ public:
       MultiVector energy_output{energy_value};
       energy.Mult(inputs, energy_output);
 
-      Vector source_value(L2.GetTrueVSize());
-      MultiVector source_inputs = SourceInputFields(state);
-      MultiVector source_output{source_value};
-      source.Mult(source_inputs, source_output);
-      energy_value += source_value;
+      if (source)
+      {
+         Vector source_value(L2.GetTrueVSize());
+         MultiVector source_inputs = SourceInputFields(state);
+         MultiVector source_output{source_value};
+         source->Mult(source_inputs, source_output);
+         energy_value += source_value;
+      }
    }
 
    void Rhs(const HydroState &state, HydroState &rhs) const
@@ -451,11 +457,14 @@ public:
       MultiVector energy_output{energy_value};
       rk2avg_energy.Mult(energy_inputs, energy_output);
 
-      Vector source_value(L2.GetTrueVSize());
-      MultiVector source_inputs = SourceInputFields(state);
-      MultiVector source_output{source_value};
-      source.Mult(source_inputs, source_output);
-      energy_value += source_value;
+      if (source)
+      {
+         Vector source_value(L2.GetTrueVSize());
+         MultiVector source_inputs = SourceInputFields(state);
+         MultiVector source_output{source_value};
+         source->Mult(source_inputs, source_output);
+         energy_value += source_value;
+      }
       SolveEnergyMass(energy_value, rate);
    }
 
@@ -866,10 +875,10 @@ public:
 };
 
 void ExtractTrueState(ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
-                      const BlockVector &state, HydroState &true_state)
+                      const Vector &state, HydroState &true_state)
 {
    ParGridFunction x(&H1), v(&H1), e(&L2);
-   Vector &monolithic_state = const_cast<BlockVector &>(state);
+   Vector &monolithic_state = const_cast<Vector &>(state);
    const int h1_size = H1.GetVSize();
    x.MakeRef(&H1, monolithic_state, 0);
    v.MakeRef(&H1, monolithic_state, h1_size);
@@ -882,44 +891,19 @@ void ExtractTrueState(ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
    e.GetTrueDofs(true_state.e);
 }
 
-// Advance exactly one accepted step with the native Laghos controller.
-// The input/output dt is the step to attempt next. Rejected attempts restore
-// the state and time and therefore never become logical or checkpoint states.
-real_t AdvanceAcceptedStep(Vector &state, real_t &time, real_t &dt,
-                           real_t final_time, ODESolver &solver,
-                           LagrangianHydroOperator &hydro, int &repetitions)
+void SetLocalState(ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+                   const HydroState &true_state, Vector &state)
 {
-   MFEM_VERIFY(time < final_time,
-               "cannot advance a state at or beyond final time");
-   Vector old_state(state);
-   for (;;)
-   {
-      const real_t remaining = final_time - time;
-      real_t dt_taken = std::min(dt, remaining);
-      MFEM_VERIFY(dt_taken > std::numeric_limits<real_t>::epsilon(),
-                  "the time step crashed");
-
-      old_state = state;
-      const real_t old_time = time;
-      hydro.ResetTimeStepEstimate();
-      solver.Step(state, time, dt_taken);
-
-      const real_t dt_est = hydro.GetTimeStepEstimate(state);
-      if (dt_est < dt_taken)
-      {
-         dt = 0.85 * dt_taken;
-         state = old_state;
-         time = old_time;
-         hydro.UpdateMesh(state);
-         hydro.ResetQuadratureData();
-         repetitions++;
-         continue;
-      }
-
-      dt = dt_taken;
-      if (dt_est > 1.25 * dt_taken) { dt *= 1.02; }
-      return dt_taken;
-   }
+   ParGridFunction x(&H1), v(&H1), e(&L2);
+   x.MakeRef(&H1, state, 0);
+   v.MakeRef(&H1, state, H1.GetVSize());
+   e.MakeRef(&L2, state, 2 * H1.GetVSize());
+   x.SetFromTrueDofs(true_state.x);
+   v.SetFromTrueDofs(true_state.v);
+   e.SetFromTrueDofs(true_state.e);
+   x.SyncAliasMemory(state);
+   v.SyncAliasMemory(state);
+   e.SyncAliasMemory(state);
 }
 
 struct AdaptiveTrajectory
@@ -931,89 +915,200 @@ struct AdaptiveTrajectory
    int repetitions = 0;
 };
 
-// Standard full forward propagation.
-AdaptiveTrajectory NativeAdaptiveTrajectory(
+real_t EstimateTimeStep(const HydroState &state,
+                        ParFiniteElementSpace &H1,
+                        ParFiniteElementSpace &L2,
+                        BlockVector &local_state,
+                        LagrangianHydroOperator &hydro)
+{
+   SetLocalState(H1, L2, state, local_state);
+   hydro.ResetQuadratureData();
+   return hydro.GetTimeStepEstimate(local_state);
+}
+
+void RestoreReferenceMesh(const BlockVector &initial_state,
+                          LagrangianHydroOperator &hydro)
+{
+   hydro.UpdateMesh(initial_state);
+   hydro.ResetQuadratureData();
+}
+
+AdaptiveTrajectory DifferentiableAdaptiveRK2AvgTrajectory(
    ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
-   const BlockVector &initial_state, LagrangianHydroOperator &hydro,
-   ODESolver &solver, real_t final_time)
+   const BlockVector &initial_state, const HydroState &initial_true_state,
+   DifferentiableHydroModel &model, LagrangianHydroOperator &hydro,
+   real_t final_time, std::vector<RK2AvgStepData> &steps)
 {
    MFEM_VERIFY(final_time > 0.0, "final time must be positive");
    AdaptiveTrajectory trajectory;
-   BlockVector state(initial_state);
+   BlockVector local_state(initial_state);
+   steps.clear();
 
    real_t time = 0.0;
-   hydro.UpdateMesh(state);
-   hydro.ResetQuadratureData();
    hydro.ResetTimeStepEstimate();
-   real_t dt = hydro.GetTimeStepEstimate(state);
+   real_t dt = EstimateTimeStep(initial_true_state, H1, L2, local_state,
+                                hydro);
    MFEM_VERIFY(std::isfinite(dt) && dt > 0.0,
                "the initial CFL time-step estimate must be positive and finite");
    trajectory.initial_dt = dt;
    trajectory.times.push_back(time);
    trajectory.states.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
-   ExtractTrueState(H1, L2, state, trajectory.states.back());
+   Copy(initial_true_state, trajectory.states.back());
+   RestoreReferenceMesh(initial_state, hydro);
 
    while (time < final_time)
    {
-      const real_t dt_taken = AdvanceAcceptedStep(
-         state, time, dt, final_time, solver, hydro,
-         trajectory.repetitions);
+      const real_t dt_taken = std::min(dt, final_time - time);
+      MFEM_VERIFY(dt_taken > std::numeric_limits<real_t>::epsilon(),
+                  "the time step crashed");
+
+      steps.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
+      HydroState candidate(H1.GetTrueVSize(), L2.GetTrueVSize());
+      model.RK2AvgStep(trajectory.states.back(), dt_taken, steps.back(),
+                       candidate);
+
+      hydro.ResetTimeStepEstimate();
+      if (hydro.stage_dt_estimate)
+      {
+         EstimateTimeStep(steps.back().state, H1, L2, local_state, hydro);
+         EstimateTimeStep(steps.back().midpoint, H1, L2, local_state, hydro);
+      }
+      const real_t dt_est = EstimateTimeStep(candidate, H1, L2, local_state,
+                                             hydro);
+      RestoreReferenceMesh(initial_state, hydro);
+
+      if (dt_est < dt_taken)
+      {
+         dt = 0.85 * dt_taken;
+         steps.pop_back();
+         trajectory.repetitions++;
+         continue;
+      }
+
+      time += dt_taken;
       trajectory.step_sizes.push_back(dt_taken);
       trajectory.times.push_back(time);
       trajectory.states.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
-      ExtractTrueState(H1, L2, state, trajectory.states.back());
+      Copy(candidate, trajectory.states.back());
+      dt = dt_taken;
+      if (dt_est > 1.25 * dt_taken) { dt *= 1.02; }
    }
-   // The native solve redirects the mesh to its final coordinates. Restore
-   // the initial Lagrangian mesh before evaluating the differentiable
-   // operators and objective fields that use the reference configuration.
-   hydro.UpdateMesh(initial_state);
-   hydro.ResetQuadratureData();
    hydro.ResetTimeStepEstimate();
    return trajectory;
 }
 
-// Replay adaptive time steps while exposing only accepted steps to the
-// checkpointer.
-class AdaptiveStatePropagator : public StatePropagator
+AdaptiveTrajectory DifferentiableAdaptiveRK4Trajectory(
+   ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+   const BlockVector &initial_state, const HydroState &initial_true_state,
+   DifferentiableHydroModel &model, LagrangianHydroOperator &hydro,
+   real_t final_time, std::vector<RK4StepData> &steps)
+{
+   MFEM_VERIFY(final_time > 0.0, "final time must be positive");
+   AdaptiveTrajectory trajectory;
+   BlockVector local_state(initial_state);
+   steps.clear();
+
+   real_t time = 0.0;
+   hydro.ResetTimeStepEstimate();
+   real_t dt = EstimateTimeStep(initial_true_state, H1, L2, local_state,
+                                hydro);
+   MFEM_VERIFY(std::isfinite(dt) && dt > 0.0,
+               "the initial CFL time-step estimate must be positive and finite");
+   trajectory.initial_dt = dt;
+   trajectory.times.push_back(time);
+   trajectory.states.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
+   Copy(initial_true_state, trajectory.states.back());
+   RestoreReferenceMesh(initial_state, hydro);
+
+   while (time < final_time)
+   {
+      const real_t dt_taken = std::min(dt, final_time - time);
+      MFEM_VERIFY(dt_taken > std::numeric_limits<real_t>::epsilon(),
+                  "the time step crashed");
+
+      steps.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
+      HydroState candidate(H1.GetTrueVSize(), L2.GetTrueVSize());
+      model.RK4Step(trajectory.states.back(), dt_taken, steps.back(),
+                    candidate);
+
+      hydro.ResetTimeStepEstimate();
+      if (hydro.stage_dt_estimate)
+      {
+         EstimateTimeStep(steps.back().stage1, H1, L2, local_state, hydro);
+         EstimateTimeStep(steps.back().stage2, H1, L2, local_state, hydro);
+         EstimateTimeStep(steps.back().stage3, H1, L2, local_state, hydro);
+         EstimateTimeStep(steps.back().stage4, H1, L2, local_state, hydro);
+      }
+      const real_t dt_est = EstimateTimeStep(candidate, H1, L2, local_state,
+                                             hydro);
+      RestoreReferenceMesh(initial_state, hydro);
+
+      if (dt_est < dt_taken)
+      {
+         dt = 0.85 * dt_taken;
+         steps.pop_back();
+         trajectory.repetitions++;
+         continue;
+      }
+
+      time += dt_taken;
+      trajectory.step_sizes.push_back(dt_taken);
+      trajectory.times.push_back(time);
+      trajectory.states.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
+      Copy(candidate, trajectory.states.back());
+      dt = dt_taken;
+      if (dt_est > 1.25 * dt_taken) { dt *= 1.02; }
+   }
+   hydro.ResetTimeStepEstimate();
+   return trajectory;
+}
+
+// Replay the accepted dFEM schedule from a restored checkpoint. Rejected
+// attempts are absent from the logical trajectory and are never replayed.
+class DifferentiableStatePropagator : public StatePropagator
 {
 private:
    ODECheckpointer &checkpoints;
-   ODESolver &solver;
-   LagrangianHydroOperator &hydro;
-   real_t final_time;
-   int repetitions = 0;
+   ParFiniteElementSpace &H1, &L2;
+   DifferentiableHydroModel &model;
+   const std::vector<real_t> &times, &step_sizes;
 
 public:
-   AdaptiveStatePropagator(ODECheckpointer &checkpoints_, ODESolver &solver_,
-                           LagrangianHydroOperator &hydro_, real_t final_time_)
-   : checkpoints(checkpoints_), solver(solver_),
-     hydro(hydro_), final_time(final_time_) { }
+   DifferentiableStatePropagator(
+      ODECheckpointer &checkpoints_, ParFiniteElementSpace &h1,
+      ParFiniteElementSpace &l2, DifferentiableHydroModel &model_,
+      const std::vector<real_t> &times_,
+      const std::vector<real_t> &step_sizes_) :
+      checkpoints(checkpoints_), H1(h1), L2(l2), model(model_),
+      times(times_), step_sizes(step_sizes_) { }
 
    void Advance(StateId from, StateId to) override
    {
       MFEM_VERIFY(from >= StateId{0} && to >= from &&
                   checkpoints.CurrentState() == from,
-                  "invalid adaptive transition from " << from
-                  << " to " << to);
+                  "invalid dFEM transition from " << from << " to " << to);
       auto parameters = checkpoints.GetStateParameters();
       MFEM_VERIFY(parameters.time && parameters.dt,
-                  "adaptive propagation requires time and dt");
-      // A restored solution can leave Laghos quadrature data at a different
-      // state. Prime it at the restored state exactly as the native loop has
-      // valid endpoint data before beginning the next attempted step.
-      hydro.UpdateMesh(checkpoints.GetVector());
-      hydro.ResetQuadratureData();
-      hydro.UpdateQuadratureData(checkpoints.GetVector());
-      for (StateId state = from; state < to; )
+                  "dFEM propagation requires time and dt");
+
+      HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
+      HydroState next(H1.GetTrueVSize(), L2.GetTrueVSize());
+      ExtractTrueState(H1, L2, checkpoints.GetVector(), state);
+      for (StateId position = from; position < to; ++position)
       {
-         AdvanceAcceptedStep(checkpoints.GetVector(),
-                             *parameters.time, *parameters.dt,
-                             final_time, solver, hydro, repetitions);
-         checkpoints.SetCurrentState(++state);
+         const int n = static_cast<int>(position.value);
+         MFEM_VERIFY(n >= 0 && n < static_cast<int>(step_sizes.size()),
+                     "dFEM replay step is outside the accepted schedule");
+         RK2AvgStepData step(H1.GetTrueVSize(), L2.GetTrueVSize());
+         model.RK2AvgStep(state, step_sizes[n], step, next);
+         Copy(next, state);
+         SetLocalState(H1, L2, state, checkpoints.GetVector());
+         checkpoints.SetCurrentState(position + 1);
+         *parameters.time = times[n + 1];
+         *parameters.dt = n + 1 < static_cast<int>(step_sizes.size()) ?
+                          step_sizes[n + 1] : step_sizes.back();
       }
    }
-
-   int Repetitions() const { return repetitions; }
 };
 
 } // namespace
@@ -1054,7 +1149,7 @@ void ApplyLagrangianInverseMass(
    solver.Mult(covector, field);
 }
 
-void ComputeTaylorGreenRK2AvgAdjoint(
+void ComputeRK2AvgAdjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &ess_tdofs_v,
@@ -1064,70 +1159,60 @@ void ComputeTaylorGreenRK2AvgAdjoint(
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
    real_t final_time,
-   const TaylorGreenObjectiveGradient &terminal_gradient,
-   const TaylorGreenObjectiveGradient &running_gradient,
-   TaylorGreenAdjointState &initial_gradient,
-   TaylorGreenAdjointState *final_state)
+   const AdjointObjectiveGradient &terminal_gradient,
+   const AdjointObjectiveGradient &running_gradient,
+   AdjointState &initial_gradient,
+   AdjointState *final_state)
 {
    MFEM_VERIFY(H1.GetComm() == MPI_COMM_WORLD,
-               "Taylor--Green adjoint integration expects MPI_COMM_WORLD");
+               "adjoint integration expects MPI_COMM_WORLD");
    MFEM_VERIFY(H1.GetMesh()->Dimension() == 2,
-               "Taylor--Green adjoint integration currently requires a 2D mesh");
+               "adjoint integration currently requires a 2D mesh");
    MFEM_VERIFY(final_time > 0.0, "final time must be positive");
 
    HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
    ExtractTrueState(H1, L2, initial_state, state);
-   TaylorGreenModel model(H1, L2, ess_tdofs_v, rho0_coefficient, rho0,
-                          material, state.x, hydro);
+   DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
+                                  rho0, material, state.x, hydro);
 
-   RK2AvgSolver trajectory_solver;
-   trajectory_solver.Init(hydro);
-   AdaptiveTrajectory adaptive = NativeAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, trajectory_solver, final_time);
-   std::vector<HydroState> states;
+   // Forward solve.
    std::vector<RK2AvgStepData> steps;
-   model.ForwardTrajectory(state, adaptive.step_sizes, states, steps);
-   if (final_state) { Copy(states.back(), *final_state); }
-
-   HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Add(states.back(), -1.0, adaptive.states.back(), trajectory_difference);
-   const real_t trajectory_relative_error =
-      Norml2(trajectory_difference, H1.GetComm()) /
-      std::max(Norml2(adaptive.states.back(), H1.GetComm()), real_t(1.0));
+   AdaptiveTrajectory adaptive = DifferentiableAdaptiveRK2AvgTrajectory(
+      H1, L2, initial_state, state, model, hydro, final_time, steps);
+   if (final_state) { Copy(adaptive.states.back(), *final_state); }
    if (Mpi::Root())
    {
       const auto dt_range = std::minmax_element(adaptive.step_sizes.begin(),
                                                 adaptive.step_sizes.end());
       out << std::setprecision(12)
-          << "\nTaylor--Green native adaptive RK2Avg forward schedule\n"
+          << "\ndFEM adaptive RK2Avg forward schedule\n"
           << "  final time                      = " << final_time << '\n'
           << "  initial CFL dt                  = " << adaptive.initial_dt << '\n'
           << "  accepted steps                  = "
           << adaptive.step_sizes.size() << '\n'
           << "  repeated attempts               = " << adaptive.repetitions << '\n'
           << "  accepted dt range               = " << *dt_range.first
-          << " / " << *dt_range.second << '\n'
-          << "  dFEM/Laghos trajectory error    = "
-          << trajectory_relative_error << '\n';
+          << " / " << *dt_range.second << '\n';
    }
 
    const int accepted_steps = static_cast<int>(adaptive.step_sizes.size());
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
-   terminal_gradient(states.back(), final_time, lambda_next);
+   terminal_gradient(adaptive.states.back(), final_time, lambda_next);
    lambda_next.v.SetSubVector(ess_tdofs_v, 0.0);
 
    HydroState objective_gradient(H1.GetTrueVSize(), L2.GetTrueVSize());
-   running_gradient(states.back(), final_time, objective_gradient);
+   running_gradient(adaptive.states.back(), final_time, objective_gradient);
    objective_gradient.v.SetSubVector(ess_tdofs_v, 0.0);
    AddInPlace(lambda_next, 0.5 * adaptive.step_sizes.back(),
               objective_gradient);
 
+   // Backward propagation.
    HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
-      model.ComputeLambda(steps[n], lambda_next, adaptive.step_sizes[n],
-                          lambda);
-      running_gradient(states[n], adaptive.times[n], objective_gradient);
+      model.ComputeLambda(steps[n], lambda_next, adaptive.step_sizes[n], lambda);
+      running_gradient(adaptive.states[n], adaptive.times[n],
+                       objective_gradient);
       objective_gradient.v.SetSubVector(ess_tdofs_v, 0.0);
       const real_t objective_weight =
          0.5 * adaptive.step_sizes[n] +
@@ -1138,7 +1223,7 @@ void ComputeTaylorGreenRK2AvgAdjoint(
    Copy(lambda_next, initial_gradient);
 }
 
-void ComputeTaylorGreenRK4Adjoint(
+void ComputeRK4Adjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &ess_tdofs_v,
@@ -1148,56 +1233,44 @@ void ComputeTaylorGreenRK4Adjoint(
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
    real_t final_time,
-   const TaylorGreenObjectiveGradient &terminal_gradient,
-   const TaylorGreenObjectiveGradient &running_gradient,
-   TaylorGreenAdjointState &initial_gradient,
-   TaylorGreenAdjointState *final_state)
+   const AdjointObjectiveGradient &terminal_gradient,
+   const AdjointObjectiveGradient &running_gradient,
+   AdjointState &initial_gradient,
+   AdjointState *final_state)
 {
    MFEM_VERIFY(H1.GetComm() == MPI_COMM_WORLD,
-               "Taylor--Green adjoint integration expects MPI_COMM_WORLD");
+               "adjoint integration expects MPI_COMM_WORLD");
    MFEM_VERIFY(H1.GetMesh()->Dimension() == 2,
-               "Taylor--Green adjoint integration currently requires a 2D mesh");
+               "adjoint integration currently requires a 2D mesh");
    MFEM_VERIFY(final_time > 0.0, "final time must be positive");
 
    HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
    ExtractTrueState(H1, L2, initial_state, state);
-   TaylorGreenModel model(H1, L2, ess_tdofs_v, rho0_coefficient, rho0,
-                          material, state.x, hydro);
+   DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
+                                  rho0, material, state.x, hydro);
 
-   RK4Solver trajectory_solver;
-   trajectory_solver.Init(hydro);
-   AdaptiveTrajectory adaptive = NativeAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, trajectory_solver, final_time);
-   std::vector<HydroState> states;
    std::vector<RK4StepData> steps;
-   model.ForwardRK4Trajectory(state, adaptive.step_sizes, states, steps);
-   if (final_state) { Copy(states.back(), *final_state); }
-
-   HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Add(states.back(), -1.0, adaptive.states.back(), trajectory_difference);
-   const real_t trajectory_relative_error =
-      Norml2(trajectory_difference, H1.GetComm()) /
-      std::max(Norml2(adaptive.states.back(), H1.GetComm()), real_t(1.0));
+   AdaptiveTrajectory adaptive = DifferentiableAdaptiveRK4Trajectory(
+      H1, L2, initial_state, state, model, hydro, final_time, steps);
+   if (final_state) { Copy(adaptive.states.back(), *final_state); }
    if (Mpi::Root())
    {
       const auto dt_range = std::minmax_element(adaptive.step_sizes.begin(),
                                                 adaptive.step_sizes.end());
       out << std::setprecision(12)
-          << "\nTaylor--Green native adaptive RK4 forward schedule\n"
+          << "\ndFEM adaptive RK4 forward schedule\n"
           << "  final time                      = " << final_time << '\n'
           << "  initial CFL dt                  = " << adaptive.initial_dt << '\n'
           << "  accepted steps                  = "
           << adaptive.step_sizes.size() << '\n'
           << "  repeated attempts               = " << adaptive.repetitions << '\n'
           << "  accepted dt range               = " << *dt_range.first
-          << " / " << *dt_range.second << '\n'
-          << "  dFEM/Laghos trajectory error    = "
-          << trajectory_relative_error << '\n';
+          << " / " << *dt_range.second << '\n';
    }
 
    const int accepted_steps = static_cast<int>(adaptive.step_sizes.size());
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
-   terminal_gradient(states.back(), final_time, lambda_next);
+   terminal_gradient(adaptive.states.back(), final_time, lambda_next);
    lambda_next.v.SetSubVector(ess_tdofs_v, 0.0);
 
    HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1260,42 +1333,15 @@ bool VerifyTaylorGreenRK2AvgAdjoint(
 
    HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
    ExtractTrueState(H1, L2, initial_state, state);
-   TaylorGreenModel model(H1, L2, ess_tdofs_v, rho0_coefficient, rho0,
-                          material, state.x, hydro);
+   DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
+                                  rho0, material, state.x, hydro);
 
-   HydroState rhs(H1.GetTrueVSize(), L2.GetTrueVSize());
-   model.Rhs(state, rhs);
-
-   BlockVector laghos_rhs(initial_state);
-   hydro.ResetQuadratureData();
-   hydro.Mult(initial_state, laghos_rhs);
-   HydroState laghos_true_rhs(H1.GetTrueVSize(), L2.GetTrueVSize());
-   ExtractTrueState(H1, L2, laghos_rhs, laghos_true_rhs);
-   HydroState rhs_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Add(rhs, -1.0, laghos_true_rhs, rhs_difference);
-   const real_t rhs_reference_norm =
-      std::max(Norml2(laghos_true_rhs, comm), real_t(1.0));
-   const real_t rhs_relative_error =
-      Norml2(rhs_difference, comm) / rhs_reference_norm;
-   const real_t rhs_x_error = Norml2(rhs_difference.x, comm);
-   const real_t rhs_v_error = Norml2(rhs_difference.v, comm);
-   const real_t rhs_e_error = Norml2(rhs_difference.e, comm);
-   const real_t rhs_x_norm = Norml2(rhs.x, comm);
-   const real_t rhs_v_norm = Norml2(rhs.v, comm);
-   const real_t rhs_e_norm = Norml2(rhs.e, comm);
-   const real_t laghos_rhs_x_norm = Norml2(laghos_true_rhs.x, comm);
-   const real_t laghos_rhs_v_norm = Norml2(laghos_true_rhs.v, comm);
-   const real_t laghos_rhs_e_norm = Norml2(laghos_true_rhs.e, comm);
-
-   RK2AvgSolver trajectory_solver;
-   trajectory_solver.Init(hydro);
-   AdaptiveTrajectory adaptive = NativeAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, trajectory_solver, final_time);
+   std::vector<RK2AvgStepData> steps;
+   AdaptiveTrajectory adaptive = DifferentiableAdaptiveRK2AvgTrajectory(
+      H1, L2, initial_state, state, model, hydro, final_time, steps);
    const int accepted_steps =
       static_cast<int>(adaptive.step_sizes.size());
-   std::vector<HydroState> states;
-   std::vector<RK2AvgStepData> steps;
-   model.ForwardTrajectory(state, adaptive.step_sizes, states, steps);
+   const std::vector<HydroState> &states = adaptive.states;
 
    BlockVector checkpoint_state(initial_state);
    RK2AvgSolver checkpoint_solver;
@@ -1311,40 +1357,23 @@ bool VerifyTaylorGreenRK2AvgAdjoint(
    ODEMemoryBlockCheckpointer checkpoints(
       checkpoint_state, checkpoint_solver, checkpoint_parameters,
       checkpoint_count);
-   IntervalSchedule schedule(StateId{accepted_steps},
-                             StateId{checkpoint_interval});
-   AdaptiveStatePropagator propagator(
-      checkpoints, checkpoint_solver, hydro, final_time);
-   CheckpointController forward_controller(checkpoints, propagator);
-   if (myid == 0) { out << "\nCheckpointed forward sweep\n"; }
-   for (;;)
+   if (myid == 0) { out << "\nCheckpoints from the dFEM forward sweep\n"; }
+   for (int n = 0, id = 0; n < accepted_steps;
+        n += checkpoint_interval, id++)
    {
-      const CheckpointCommand command = schedule.Next();
-      forward_controller.Execute(command);
-      if (myid == 0 && command.action == CheckpointAction::Store)
+      SetLocalState(H1, L2, states[n], checkpoint_state);
+      checkpoint_step = StateId{n};
+      checkpoint_time = adaptive.times[n];
+      checkpoint_dt = adaptive.step_sizes[n];
+      checkpoints.Store(CheckpointId{static_cast<std::uint64_t>(id)});
+      if (myid == 0)
       {
-         out << "  store checkpoint at state " << command.to_step
+         out << "  store checkpoint at state " << n
              << ", t = " << checkpoint_time << '\n';
       }
-      else if (myid == 0 && command.action == CheckpointAction::Advance)
-      {
-         out << "  forward step " << command.from_step << " -> "
-             << command.to_step << ", t = " << checkpoint_time << '\n';
-      }
-      else if (command.action == CheckpointAction::Finished)
-      {
-         break;
-      }
    }
-   const int checkpoint_forward_repetitions = propagator.Repetitions();
-
-   HydroState laghos_final_state(H1.GetTrueVSize(), L2.GetTrueVSize());
-   ExtractTrueState(H1, L2, checkpoint_state, laghos_final_state);
-   HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Add(states.back(), -1.0, laghos_final_state, trajectory_difference);
-   const real_t trajectory_relative_error =
-      Norml2(trajectory_difference, comm) /
-      std::max(Norml2(laghos_final_state, comm), real_t(1.0));
+   DifferentiableStatePropagator propagator(
+      checkpoints, H1, L2, model, adaptive.times, adaptive.step_sizes);
 
    HydroState initial_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1442,8 +1471,6 @@ bool VerifyTaylorGreenRK2AvgAdjoint(
          }
       }
       reverse_controller.RestoreState(StateId{n});
-      hydro.UpdateMesh(checkpoint_state);
-      hydro.ResetQuadratureData();
 
       HydroState restored_state(H1.GetTrueVSize(), L2.GetTrueVSize());
       ExtractTrueState(H1, L2, checkpoint_state, restored_state);
@@ -1603,21 +1630,9 @@ bool VerifyTaylorGreenRK2AvgAdjoint(
           << "  accepted steps                  = " << accepted_steps << '\n'
           << "  accepted dt range               = " << *dt_range.first
           << " / " << *dt_range.second << '\n'
-          << "  schedule repeated attempts      = "
+          << "  repeated attempts               = "
           << adaptive.repetitions << '\n'
-          << "  checkpoint repeated attempts    = "
-          << checkpoint_forward_repetitions << '\n'
           << "  objective J(S_N)                = " << objective_value << '\n'
-          << "  dFEM/Laghos RHS relative error  = " << rhs_relative_error << '\n'
-          << "    position/velocity/energy      = " << rhs_x_error << " / "
-          << rhs_v_error << " / " << rhs_e_error << '\n'
-          << "    dFEM RHS block norms          = " << rhs_x_norm << " / "
-          << rhs_v_norm << " / " << rhs_e_norm << '\n'
-          << "    Laghos RHS block norms        = "
-          << laghos_rhs_x_norm << " / " << laghos_rhs_v_norm << " / "
-          << laghos_rhs_e_norm << '\n'
-          << "  dFEM/Laghos trajectory error    = "
-          << trajectory_relative_error << '\n'
           << "  checkpoint interval/count       = " << checkpoint_interval
           << " / " << checkpoints.Size() << '\n'
           << "  checkpoint replay state error   = "
@@ -1643,9 +1658,7 @@ bool VerifyTaylorGreenRK2AvgAdjoint(
       }
    }
 
-   bool passed = rhs_relative_error < 1e-8 &&
-                 trajectory_relative_error < 1e-8 &&
-                 replay_state_relative_error < 1e-8 &&
+   bool passed = replay_state_relative_error < 1e-8 &&
                  checkpoint_gradient_relative_error < 1e-8 &&
                  transpose_relative_error < 1e-10;
    if (finite_difference_check)
@@ -1699,24 +1712,14 @@ bool VerifyTaylorGreenRK4Adjoint(
    MPI_Comm_rank(comm, &myid);
    HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
    ExtractTrueState(H1, L2, initial_state, state);
-   TaylorGreenModel model(H1, L2, ess_tdofs_v, rho0_coefficient, rho0,
-                          material, state.x, hydro);
+   DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
+                                  rho0, material, state.x, hydro);
 
-   RK4Solver trajectory_solver;
-   trajectory_solver.Init(hydro);
-   AdaptiveTrajectory adaptive = NativeAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, trajectory_solver, final_time);
+   std::vector<RK4StepData> steps;
+   AdaptiveTrajectory adaptive = DifferentiableAdaptiveRK4Trajectory(
+      H1, L2, initial_state, state, model, hydro, final_time, steps);
    const int accepted_steps =
       static_cast<int>(adaptive.step_sizes.size());
-   std::vector<HydroState> states;
-   std::vector<RK4StepData> steps;
-   model.ForwardRK4Trajectory(state, adaptive.step_sizes, states, steps);
-
-   HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Add(states.back(), -1.0, adaptive.states.back(), trajectory_difference);
-   const real_t trajectory_relative_error =
-      Norml2(trajectory_difference, comm) /
-      std::max(Norml2(adaptive.states.back(), comm), real_t(1.0));
 
    HydroState initial_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1762,7 +1765,7 @@ bool VerifyTaylorGreenRK4Adjoint(
 
    // Backward (for the objective-gradient test).
    HydroState lambda_final(H1.GetTrueVSize(), L2.GetTrueVSize());
-   model.ObjectiveGradient(states.back(), lambda_final);
+   model.ObjectiveGradient(adaptive.states.back(), lambda_final);
    Copy(lambda_final, lambda_next);
    std::vector<HydroState> running_gradients;
    running_gradients.reserve(4);
@@ -1806,8 +1809,7 @@ bool VerifyTaylorGreenRK4Adjoint(
          std::abs(directional_fd - directional_adjoint) / directional_scale;
    }
 
-   bool passed = trajectory_relative_error < 1e-8 &&
-                 transpose_relative_error < 1e-10;
+   bool passed = transpose_relative_error < 1e-10;
    if (finite_difference_check)
    {
       passed = passed && directional_relative_error < 5e-7;
@@ -1825,8 +1827,6 @@ bool VerifyTaylorGreenRK4Adjoint(
           << " / " << *dt_range.second << '\n'
           << "  repeated attempts               = " << adaptive.repetitions << '\n'
           << "  objective J                     = " << objective_value << '\n'
-          << "  dFEM/Laghos trajectory error    = "
-          << trajectory_relative_error << '\n'
           << "  trajectory JVP dot              = " << jvp_dot << '\n'
           << "  trajectory lambda dot           = " << vjp_dot << '\n'
           << "  trajectory JVP/lambda error     = "

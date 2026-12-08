@@ -55,6 +55,7 @@
 
 #include <optional>
 
+#include "laghos_kinetic_energy_adjoint.hpp"
 #include "laghos_solver.hpp"
 #include "laghos_tg_adjoint.hpp"
 #include "laghos_tg_lagrangian_manufactured.hpp"
@@ -100,7 +101,7 @@ int laghos(int argc, char *argv[])
    bool use_viscosity = false;
    bool visualization = false;
    bool paraview = false;
-   bool save_files = true;
+   bool save_files = false;
    bool fom = false;
    int viscosity_type = 7;
    real_t viscosity_q1 = 0.5;
@@ -111,6 +112,7 @@ int laghos(int argc, char *argv[])
    bool tg_adjoint_check = false;
    bool tg_lagrangian_manufactured_adjoint_check = false;
    bool tg_weighted_energy_manufactured_adjoint_check = false;
+   bool kinetic_energy_adjoint = false;
    real_t tg_adjoint_fd_epsilon = 1e-6;
    bool tg_adjoint_fd_check = false;
    int tg_checkpoint_interval = 5;
@@ -200,6 +202,10 @@ int laghos(int argc, char *argv[])
                   "--no-tg-weighted-energy-manufactured-adjoint-check",
                   "Measure the endpoint-only weighted-energy Taylor-Green "
                   "manufactured-adjoint error.");
+   args.AddOption(&kinetic_energy_adjoint, "-ke-adj",
+                  "--kinetic-energy-adjoint", "-no-ke-adj",
+                  "--no-kinetic-energy-adjoint",
+                  "Backpropagate final kinetic energy to the initial state.");
    args.AddOption(&tg_adjoint_fd_epsilon, "-tga-fd-eps",
                   "--tg-adjoint-fd-epsilon",
                   "Centered finite-difference epsilon for the adjoint check.");
@@ -221,8 +227,9 @@ int laghos(int argc, char *argv[])
    MFEM_VERIFY(static_cast<int>(tg_adjoint_check) +
                static_cast<int>(tg_lagrangian_manufactured_adjoint_check) +
                static_cast<int>(
-                  tg_weighted_energy_manufactured_adjoint_check) <= 1,
-               "select only one Taylor--Green adjoint check");
+                  tg_weighted_energy_manufactured_adjoint_check) +
+               static_cast<int>(kinetic_energy_adjoint) <= 1,
+               "select only one adjoint calculation");
    if (tg_adjoint_check || tg_lagrangian_manufactured_adjoint_check ||
        tg_weighted_energy_manufactured_adjoint_check)
    {
@@ -234,6 +241,20 @@ int laghos(int argc, char *argv[])
       use_viscosity = false;
       paraview = false;
       save_files = false;
+   }
+   if (kinetic_energy_adjoint)
+   {
+      MFEM_VERIFY(problem == 3,
+                  "the kinetic-energy adjoint driver currently expects "
+                  "the triple-point problem (-p 3)");
+      if (!adjoint_solver_selected) { ode_solver_type = 7; }
+      dim = 2;
+      MFEM_VERIFY(ode_solver_type == 4 || ode_solver_type == 7,
+                  "kinetic-energy adjoint supports only RK4 (4) and "
+                  "RK2Avg (7)");
+      use_viscosity = true;
+      viscosity_type = 7;
+      paraview = false;
    }
 #ifndef LAGHOS_NO_MAIN
    hydro_options.timings = true;
@@ -519,10 +540,17 @@ int laghos(int argc, char *argv[])
    hydro->stage_dt_estimate = dt_min;
 
    if (tg_adjoint_check || tg_lagrangian_manufactured_adjoint_check ||
-       tg_weighted_energy_manufactured_adjoint_check)
+       tg_weighted_energy_manufactured_adjoint_check || kinetic_energy_adjoint)
    {
       bool passed;
-      if (tg_weighted_energy_manufactured_adjoint_check)
+      if (kinetic_energy_adjoint)
+      {
+         passed = hydrodynamics::RunKineticEnergyAdjoint(
+                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
+                     mat_gf, S, ir, ode_solver_type, *hydro, t_final,
+                     save_files, visualization);
+      }
+      else if (tg_weighted_energy_manufactured_adjoint_check)
       {
          passed = hydrodynamics::
                   VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(

@@ -192,7 +192,7 @@ private:
    Vector rho0, initial_coordinates, output_ones, values;
    std::shared_ptr<DifferentiableOperator> objective;
 
-   MultiVector Inputs(const TaylorGreenAdjointState &state)
+   MultiVector Inputs(const AdjointState &state)
    {
       return MultiVector{state.x, state.v, state.e, rho0,
                          initial_coordinates};
@@ -213,8 +213,7 @@ public:
       output_ones = 1.0;
    }
 
-   void Gradient(const TaylorGreenAdjointState &state,
-                 TaylorGreenAdjointState &gradient)
+   void Gradient(const AdjointState &state, AdjointState &gradient)
    {
       gradient.x = 0.0;
       gradient.v = 0.0;
@@ -223,9 +222,9 @@ public:
       MultiVector output_lambda{output_ones};
       for (auto field :
            {
-              std::pair{COORDINATES, &TaylorGreenAdjointState::x},
-              std::pair{VELOCITY, &TaylorGreenAdjointState::v},
-              std::pair{INTERNAL_ENERGY, &TaylorGreenAdjointState::e}
+              std::pair{COORDINATES, &AdjointState::x},
+              std::pair{VELOCITY, &AdjointState::v},
+              std::pair{INTERNAL_ENERGY, &AdjointState::e}
            })
       {
          MultiVector output{gradient.*field.second};
@@ -234,7 +233,7 @@ public:
       }
    }
 
-   real_t Value(const TaylorGreenAdjointState &state)
+   real_t Value(const AdjointState &state)
    {
       MultiVector inputs = Inputs(state);
       MultiVector output{values};
@@ -247,8 +246,8 @@ public:
    }
 };
 
-void SetZeroGradient(const TaylorGreenAdjointState &,
-                     real_t, TaylorGreenAdjointState &gradient)
+void SetZeroGradient(const AdjointState &,
+                     real_t, AdjointState &gradient)
 {
    gradient.x = 0.0;
    gradient.v = 0.0;
@@ -347,8 +346,7 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
    TaylorGreenWeightedEnergyObjective objective(
       H1, L2, rho0, initial_x, ir, qfunction_backend);
    const auto terminal_gradient =
-      [&](const TaylorGreenAdjointState &state, real_t,
-          TaylorGreenAdjointState &gradient)
+      [&](const AdjointState &state, real_t, AdjointState &gradient)
    {
       objective.Gradient(state, gradient);
    };
@@ -356,24 +354,24 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
    SourceOverride source_override(
       hydro, CreateWeightedEnergySource(H1, L2, material, ir,
                                         qfunction_backend));
-   TaylorGreenAdjointState gradient(h1_size, l2_size);
-   TaylorGreenAdjointState final_state(h1_size, l2_size);
+   AdjointState gradient(h1_size, l2_size);
+   AdjointState final_state(h1_size, l2_size);
    if (ode_solver_type == 4)
    {
-      ComputeTaylorGreenRK4Adjoint(
+      ComputeRK4Adjoint(
          H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
          initial_state, hydro, final_time, terminal_gradient,
          SetZeroGradient, gradient, &final_state);
    }
    else
    {
-      ComputeTaylorGreenRK2AvgAdjoint(
+      ComputeRK2AvgAdjoint(
          H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
          initial_state, hydro, final_time, terminal_gradient,
          SetZeroGradient, gradient, &final_state);
    }
 
-   TaylorGreenAdjointState adjoint_fields(h1_size, l2_size);
+   AdjointState adjoint_fields(h1_size, l2_size);
    Array<int> no_essential_dofs;
    Vector constrained_position_gradient(gradient.x);
    constrained_position_gradient.SetSubVector(ess_tdofs_v, 0.0);

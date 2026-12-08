@@ -14,18 +14,16 @@ namespace mfem::hydrodynamics
 class LagrangianHydroOperator;
 
 /// True-dof representation of the Lagrangian state or one of its covectors.
-struct TaylorGreenAdjointState
+struct AdjointState
 {
    Vector x, v, e;
 
-   TaylorGreenAdjointState() = default;
-   TaylorGreenAdjointState(int h1_size, int l2_size) :
-      x(h1_size), v(h1_size), e(l2_size) { }
+   AdjointState() = default;
+   AdjointState(int h1_size, int l2_size): x(h1_size), v(h1_size), e(l2_size) {}
 };
 
-using TaylorGreenObjectiveGradient =
-   std::function<void(const TaylorGreenAdjointState &, real_t,
-                      TaylorGreenAdjointState &)>;
+using AdjointObjectiveGradient =
+   std::function<void(const AdjointState &, real_t, AdjointState &)>;
 
 /// Convert a true-dof covector into its L2 field representation.
 void ApplyLagrangianInverseMass(
@@ -36,10 +34,11 @@ void ApplyLagrangianInverseMass(
    const Vector &covector,
    Vector &field);
 
-/// Integrate Taylor--Green to final_time with CFL-adaptive RK2Avg and
+/// Integrate a two-dimensional Lagrangian problem to final_time with
+/// CFL-adaptive RK2Avg and
 /// backpropagate a terminal objective plus a trapezoidal-in-time running
 /// objective through the fixed schedule of accepted steps.
-void ComputeTaylorGreenRK2AvgAdjoint(
+void ComputeRK2AvgAdjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &essential_velocity_tdofs,
@@ -49,15 +48,16 @@ void ComputeTaylorGreenRK2AvgAdjoint(
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
    real_t final_time,
-   const TaylorGreenObjectiveGradient &terminal_gradient,
-   const TaylorGreenObjectiveGradient &running_gradient,
-   TaylorGreenAdjointState &initial_gradient,
-   TaylorGreenAdjointState *final_state = nullptr);
+   const AdjointObjectiveGradient &terminal_gradient,
+   const AdjointObjectiveGradient &running_gradient,
+   AdjointState &initial_gradient,
+   AdjointState *final_state = nullptr);
 
-/// Integrate Taylor--Green to final_time with CFL-adaptive classical RK4
+/// Integrate a two-dimensional Lagrangian problem to final_time with
+/// CFL-adaptive classical RK4
 /// and backpropagate a terminal objective plus an RK4-quadrature running
 /// objective through the fixed schedule of accepted steps.
-void ComputeTaylorGreenRK4Adjoint(
+void ComputeRK4Adjoint(
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &essential_velocity_tdofs,
@@ -67,10 +67,10 @@ void ComputeTaylorGreenRK4Adjoint(
    const BlockVector &initial_state,
    LagrangianHydroOperator &hydro,
    real_t final_time,
-   const TaylorGreenObjectiveGradient &terminal_gradient,
-   const TaylorGreenObjectiveGradient &running_gradient,
-   TaylorGreenAdjointState &initial_gradient,
-   TaylorGreenAdjointState *final_state = nullptr);
+   const AdjointObjectiveGradient &terminal_gradient,
+   const AdjointObjectiveGradient &running_gradient,
+   AdjointState &initial_gradient,
+   AdjointState *final_state = nullptr);
 
 /// Verify the discrete adjoint of CFL-adaptive RK2Avg Taylor--Green
 /// integration, holding the accepted time-step schedule fixed during

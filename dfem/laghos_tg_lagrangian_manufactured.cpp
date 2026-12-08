@@ -430,7 +430,7 @@ private:
    Vector initial_coordinates, time_values, output_ones;
    std::shared_ptr<DifferentiableOperator> terminal, running;
 
-   MultiVector Inputs(const TaylorGreenAdjointState &state, real_t time)
+   MultiVector Inputs(const AdjointState &state, real_t time)
    {
       time_values = time;
       return MultiVector{state.x, state.v, state.e,
@@ -438,8 +438,8 @@ private:
    }
 
    void Gradient(DifferentiableOperator &objective,
-                 const TaylorGreenAdjointState &state, real_t time,
-                 TaylorGreenAdjointState &gradient)
+                 const AdjointState &state, real_t time,
+                 AdjointState &gradient)
    {
       gradient.x = 0.0;
       gradient.v = 0.0;
@@ -448,9 +448,9 @@ private:
       MultiVector output_lambda{output_ones};
       for (auto field :
            {
-              std::pair{COORDINATES, &TaylorGreenAdjointState::x},
-              std::pair{VELOCITY, &TaylorGreenAdjointState::v},
-              std::pair{INTERNAL_ENERGY, &TaylorGreenAdjointState::e}
+              std::pair{COORDINATES, &AdjointState::x},
+              std::pair{VELOCITY, &AdjointState::v},
+              std::pair{INTERNAL_ENERGY, &AdjointState::e}
            })
       {
          MultiVector output{gradient.*field.second};
@@ -474,14 +474,14 @@ public:
       output_ones = 1.0;
    }
 
-   void TerminalGradient(const TaylorGreenAdjointState &state, real_t time,
-                         TaylorGreenAdjointState &gradient)
+   void TerminalGradient(const AdjointState &state, real_t time,
+                         AdjointState &gradient)
    {
       Gradient(*terminal, state, time, gradient);
    }
 
-   void RunningGradient(const TaylorGreenAdjointState &state, real_t time,
-                        TaylorGreenAdjointState &gradient)
+   void RunningGradient(const AdjointState &state, real_t time,
+                        AdjointState &gradient)
    {
       Gradient(*running, state, time, gradient);
    }
@@ -536,36 +536,34 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    TaylorGreenLagrangianObjective objective(
       H1, L2, initial_x, ir, qfunction_backend, final_time);
    const auto terminal_gradient =
-      [&](const TaylorGreenAdjointState &state, real_t time,
-          TaylorGreenAdjointState &result)
+      [&](const AdjointState &state, real_t time, AdjointState &result)
    {
       objective.TerminalGradient(state, time, result);
    };
    const auto running_gradient =
-      [&](const TaylorGreenAdjointState &state, real_t time,
-          TaylorGreenAdjointState &result)
+      [&](const AdjointState &state, real_t time, AdjointState &result)
    {
       objective.RunningGradient(state, time, result);
    };
    Array<int> no_essential_dofs;
 
    // Compute the adjoints.
-   TaylorGreenAdjointState gradient(h1_size, l2_size);
+   AdjointState gradient(h1_size, l2_size);
    if (ode_solver_type == 4)
    {
-      ComputeTaylorGreenRK4Adjoint(
+      ComputeRK4Adjoint(
          H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
          initial_state, hydro, final_time, terminal_gradient,
          running_gradient, gradient);
    }
    else
    {
-      ComputeTaylorGreenRK2AvgAdjoint(
+      ComputeRK2AvgAdjoint(
          H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
          initial_state, hydro, final_time, terminal_gradient,
          running_gradient, gradient);
    }
-   TaylorGreenAdjointState adjoint_fields(h1_size, l2_size);
+   AdjointState adjoint_fields(h1_size, l2_size);
    ApplyLagrangianInverseMass(H1, true, ir, no_essential_dofs,
                               gradient.x, adjoint_fields.x);
    ApplyLagrangianInverseMass(H1, true, ir, ess_tdofs_v,
