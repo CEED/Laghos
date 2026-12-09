@@ -171,7 +171,11 @@ void MergeSamplingWindow(const int rank, const int first_sv,
                                               std::to_string(basisWindow)
                                               + basisIdentifier + "_snapshot";
 
-            if (offsetInit)
+            // A parameter may hold only the window's first sample (its
+            // offset), e.g. a coarser time step in a parametric merge.
+            // Then write that zero column, i.e. the window's initial state,
+            // since a matrix cannot have zero columns.
+            if (offsetInit && num_cols > 1)
             {
                 // Omit first column, which is zero.
                 // TODO: make optional input in Matrix::write for column range.

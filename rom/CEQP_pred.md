@@ -308,6 +308,17 @@ the paper's predictive results, and runs after V1-V4 pass.
   this code base before (all earlier EQP runs used `-nset 1` with
   training equal to testing), and BEQP's rank sensitivity is still an
   open issue.
+- **Merge, sparse windows (found in V3, fixed)**: with K = 2 the
+  coarser trajectory (`-bef 0.9`, larger dt) can hold only its window
+  offset in a late window, since EQP merge also drops each
+  trajectory's final sample (`add1 = 0`).
+  Merge then built a zero-column `mparam` matrix and aborted
+  (`num_cols > 0`).
+  Fix in `MergeSamplingWindow`: write the single zero column, which
+  the EQP stage reads as the window's initial state (the same meaning
+  as its `numSkipped` zero columns).
+  The fix does not change runs where every window has more than one
+  sample per trajectory (V1, V2), and it affects BEQP too.
 
 ## Future work
 
