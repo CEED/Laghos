@@ -229,7 +229,7 @@ No `-pardir` plumbing is needed.
 As built:
 
 - Validation scripts: `TF` (default 0.02), `TRAIN` (default
-  "0.9 1.1"), `TEST` (default 1.0), `OSTYPE` (default interpolate),
+  "0.9 1.1"), `TEST` (default 1.0), `ROSTYPE` (default interpolate),
   `OUT` (default `sedov_v4_<m>`) and `NP` can be set from the
   environment, so one script serves all validation runs.
 - Production scripts: fixed settings, no environment overrides, so
@@ -264,14 +264,14 @@ Compare numbers (errors, energy differences, NNLS sizes), not whole
 logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
 
 - **V1**: `tests/mytests/testing/sedov_pred_<m>.sh` with
-  `OSTYPE=load TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v1_<m>`.
+  `ROSTYPE=load TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v1_<m>`.
   These settings equal the reproductive scripts' (the ground truth
   comes from a separate but identical FOM run), so the results must
   match `tests/mytests/reproductive/sedov_<m>.out`.
   That baseline (2026-12-07) postdates the last code commit before
   Step 1; `tests/mytests/testing/sedov_rep1r.out` (2026-09-11, from
   `sedov_rep.sh`) does not, so it is not a valid baseline.
-- **V2**: the same with `OSTYPE=interpolate OUT=sedov_v2_<m>`.
+- **V2**: the same with `ROSTYPE=interpolate OUT=sedov_v2_<m>`.
   It must match V1: the offsets read under `interpolate` are the
   same vectors the merge and offline runs save under `load`.
 - **V3**: `TEST=0.9 OUT=sedov_v3_<m>`.

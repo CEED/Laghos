@@ -9,9 +9,9 @@
 #
 # The settings below can be overridden from the environment.
 # Validation runs of CEQP_pred.md (use a new OUT for each):
-#   V1: OSTYPE=load TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v1_beqp
+#   V1: ROSTYPE=load TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v1_beqp
 #       (= the reproductive run; compare with reproductive/*.out)
-#   V2: OSTYPE=interpolate TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v2_beqp
+#   V2: ROSTYPE=interpolate TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v2_beqp
 #       (must match V1)
 #   V3: TEST=0.9 OUT=sedov_v3_beqp
 #   V4: the defaults (OUT=sedov_v4_beqp), then on 2 ranks
@@ -26,7 +26,7 @@ TRAIN=${TRAIN:-"0.9 1.1"}
 # Testing -bef value.
 TEST=${TEST:-1.0}
 # Offset type: interpolate (predictive), or load (one training run).
-OSTYPE=${OSTYPE:-interpolate}
+ROSTYPE=${ROSTYPE:-interpolate}
 OUT=${OUT:-sedov_v4_beqp}
 # Ranks for stages 1, 2, 3, 5 (stage 4 is always 1).
 NP=${NP:-1}
@@ -41,8 +41,8 @@ SDIM=2000
 # The merge takes NWINSAMP+1 new snapshots per window.
 NWINSAMP=9
 
-OS_OFF="-romos -rostype $OSTYPE"  # offline and merge
-OS_ON="-romos -rostype $OSTYPE"   # online prep / online hr / restore
+OS_OFF="-romos -rostype $ROSTYPE"  # offline and merge
+OS_ON="-romos -rostype $ROSTYPE"   # online prep / online hr / restore
 
 # Guard: files left by an earlier run would mix with this one.
 if [ -d run/$OUT ]; then
@@ -72,9 +72,9 @@ $RUN -n $NP ./merge -o $OUT -nset $NSET -romsns $OS_OFF -eqp \
 # Number of windows produced by the merge (one twp line per window).
 NWIN=$(wc -l < run/$OUT/twp.csv | tr -d ' ')
 echo "Windows: $NWIN"
-# Guard: -nwin 0 would fail confusingly in every later stage.
-if [ "$NWIN" -lt 1 ]; then
-  echo "ERROR: run/$OUT/twp.csv is empty; merge produced no windows" >&2
+# Guard: an empty or zero -nwin would fail confusingly later.
+if [ -z "$NWIN" ] || [ "$NWIN" -lt 1 ]; then
+  echo "ERROR: run/$OUT/twp.csv missing or empty; no windows" >&2
   exit 1
 fi
 

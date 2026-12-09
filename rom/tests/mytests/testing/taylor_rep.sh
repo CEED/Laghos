@@ -32,9 +32,9 @@ run_pipeline () {
   # Number of windows produced by the merge (one twp line per window).
   NWIN=$(wc -l < run/$OUT/twp.csv | tr -d ' ')
   echo "Windows: $NWIN"
-  # Guard: -nwin 0 would fail confusingly in every later stage.
-  if [ "$NWIN" -lt 1 ]; then
-    echo "ERROR: run/$OUT/twp.csv is empty; merge produced no windows" >&2
+  # Guard: an empty or zero -nwin would fail confusingly later.
+  if [ -z "$NWIN" ] || [ "$NWIN" -lt 1 ]; then
+    echo "ERROR: run/$OUT/twp.csv missing or empty; no windows" >&2
     exit 1
   fi
 
