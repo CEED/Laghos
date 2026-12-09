@@ -14,8 +14,9 @@ validation sequence.
   Other problems and parameters (`-rhof`, `-af`) are future work, and
   no code is added for them now.
 - **Training and testing values**: train at `-bef 0.9` and `-bef 1.1`
-  (K = 2), test at `-bef 1.0`.
-  The test value matches the reproductive runs of Tables 1-2, so the
+  (K = 2), test at `-bef 1.0` (interpolation) and `-bef 1.2`
+  (extrapolation), in V4 and the production run.
+  The value 1.0 matches the reproductive runs of Tables 1-2, so those
   predictive results can be placed directly beside them.
 - **Offsets (option (a))**: in each time window, CEQP absorbs the
   inverse-distance-weighted (IDW) interpolated offset as the single
@@ -37,6 +38,18 @@ interpolated window-0 offset equals the exact test initial condition
 (to round-off: the two distances 1.0 - 0.9 and 1.1 - 1.0 differ in
 the last bits).
 This no longer holds for K >= 3.
+
+IDW never extrapolates: at 1.2 the weights are 1/4 and 3/4, so the
+window-0 offset is the 1.05 initial condition, not the 1.2 one.
+The two differ only in energy, by a scalar factor (1.2/1.05), since
+the energy is the blast field times `-bef` and position and velocity
+do not depend on `-bef`.
+CEQP absorbs the offset as a basis column, so the 1.2 initial energy
+is in its span and its window-0 ROM initial state is still exact.
+BEQP keeps the offset fixed, so its initial state is exact only if
+the remaining 0.15 times the blast field lies in its energy basis.
+Later windows use convex combinations of the training window-start
+states for both methods.
 
 ## Background: the predictive flow
 
@@ -217,26 +230,31 @@ Both keep the paper discretization.
 1. Two offline runs: `-rpar 0 -bef 0.9` and `-rpar 1 -bef 1.1`, with
    `-romos -rostype interpolate` and no `-writesol`.
 2. Merge with `-nset 2`.
-3. Ground-truth FOM run at `-bef 1.0` with `-writesol`, in the same
-   `-o` directory, with the same rank count N as restore (the
-   solution files are per rank).
-4. Prep, online (always `-n 1`) and restore at `-bef 1.0`.
+3. For each testing value (1.0, then 1.2): a ground-truth FOM run
+   with `-writesol`, with the same rank count N as restore (the
+   solution files are per rank), then prep, online (always `-n 1`)
+   and restore.
 
-Prep writes parameter-specific files into the training directory, so
-only one test parameter is run per output directory at a time.
-No `-pardir` plumbing is needed.
+Each testing value uses `-pardir bef<value>`, so its solution files,
+interpolated offsets and `ROMsol` live in `run/$OUT/bef<value>`.
+Prep also writes shared files directly in `run/$OUT` (sample mesh,
+reduced dimensions), which the next testing value overwrites, so the
+testing values run one after another, each through restore.
+`-rostype load` reads the merge's offsets from `run/$OUT` itself, so
+it takes no `-pardir` and a single testing value (the scripts check).
 
 As built:
 
 - Validation scripts: `TF` (default 0.02), `TRAIN` (default
-  "0.9 1.1"), `TEST` (default 1.0), `ROSTYPE` (default interpolate),
+  "0.9 1.1"), `TEST` (default "1.0 1.2"), `ROSTYPE` (default
+  interpolate),
   `OUT` (default `sedov_v4_<m>`) and `NP` can be set from the
   environment, so one script serves all validation runs.
 - Production scripts: fixed settings, no environment overrides, so
   the paper run cannot be altered by a stray variable.
   Same pipeline as the validation scripts.
 - Each training run's VisIt output is `fom<p>`, the ground truth's is
-  `truth`, and restore's is `rom`.
+  `truth_<value>`, and restore's is `rom_<value>`.
 - The scripts refuse to start if `run/$OUT` exists, since files left
   by an earlier run (offsets, `ROMsol`) would mix with the new one.
 - `SDIM=2000` covers the long horizon: the reproductive tf = 0.3 run
@@ -277,11 +295,13 @@ parameter, so V1 and V2 stay valid.
   pre-fix shared offset equals that parameter's own, so only the
   other parameter's snapshots are wrong.
 - **V4 (predictive, short horizon)**: train at 0.9 and 1.1, test at
-  1.0.
+  1.0 and 1.2.
   - CEQP energy conserved to about 1e-14.
   - Errors compared against BEQP.
   - R3 effect: BEQP with and without the Step 1 fix; at 1.0 the
     pre-fix shared offset is wrong for every training snapshot.
+  - The 1.2 results must match a run testing at 1.2 alone, which
+    shows that the shared prep files left by 1.0 do not leak in.
   - Repeated at 2 ranks to check rank invariance.
 
 ### Run recipes
@@ -310,6 +330,8 @@ logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
   one, as expected.
 - **V4**: the defaults (`OUT=sedov_v4_<m>`), then on 2 ranks
   `NP=2 OUT=sedov_v4r2_<m>`.
+  Isolation check: `TEST=1.2 OUT=sedov_v4b_<m>` must match the 1.2
+  results of `sedov_v4_<m>`.
   For BEQP without the Step 1 fix, use `laghos` built from commit
   `ea19c26` with the `numOfflineParameters` fix ported
   (`laghos_utils.cpp`), and the current `merge`, with
@@ -327,7 +349,7 @@ The long-horizon predictive run is not a validation run: it produces
 the paper's predictive results, and runs after V1-V4 pass.
 
 - Scripts: `tests/mytests/predictive/sedov_<m>.sh`.
-- Settings: train at `-bef 0.9` and `1.1`, test at `1.0`,
+- Settings: train at `-bef 0.9` and `1.1`, test at `1.0` and `1.2`,
   `-rostype interpolate`, `-tf 0.3`, one rank for stages 1, 2, 3, 5.
 - Output directory: `run/sedov_pred_<m>`; log
   `tests/mytests/predictive/sedov_<m>.out`.

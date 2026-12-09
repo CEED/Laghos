@@ -1,6 +1,7 @@
 #!/bin/bash
 # Predictive Sedov production run for BEQP (paper results).
-# Trains at -bef 0.9 and 1.1, tests at -bef 1.0 (see CEQP_pred.md).
+# Trains at -bef 0.9 and 1.1, tests at -bef 1.0 and 1.2
+# (interpolation and extrapolation; see CEQP_pred.md).
 # Paper settings (mesh, refinement, orders, cfl, time horizon).
 # The pipeline is that of the validation script
 # testing/sedov_pred_beqp.sh.
@@ -17,8 +18,8 @@ TYPE="eqp"
 OUT="sedov_pred_beqp"
 # Training -bef values, one offline run each (-rpar 0, 1, ...).
 TRAIN="0.9 1.1"
-# Testing -bef value.
-TEST=1.0
+# Testing -bef values, run one after another.
+TEST="1.0 1.2"
 # Ranks for stages 1, 2, 3, 5 (stage 4 is always 1).
 NP=1
 # Snapshot capacity of each offline run.
@@ -47,11 +48,6 @@ for BEF in $TRAIN; do
 done
 echo "Training parameters: $NSET"
 
-# 1b. Ground truth: FOM run at the testing parameter, for -soldiff.
-# Its solution files are per rank, so it uses the restore N.
-$RUN -n $NP laghos -o $OUT $P -bef $TEST -writesol \
-     -visit --visitfilename truth
-
 # 2. Merge
 $RUN -n $NP ./merge -o $OUT -nset $NSET -romsns $OS_OFF -eqp \
      -nwinsamp $NWINSAMP -ef 0.9999
@@ -65,15 +61,32 @@ if [ -z "$NWIN" ] || [ "$NWIN" -lt 1 ]; then
   exit 1
 fi
 
-# 3. Online prep (parallel), at the testing parameter.
-$RUN -n $NP laghos -o $OUT $P -bef $TEST -online -romhrprep -romsns \
-     $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE -lqnnls -maxnnls 500
+# 3-5. Per testing parameter: ground truth, prep, online, restore.
+# Prep overwrites the shared files of run/$OUT (sample mesh, reduced
+# dimensions), so the testing parameters run one after another.
+for BEF in $TEST; do
+  echo "Testing parameter: $BEF"
+  # Each testing parameter keeps its solution, offset and ROMsol files
+  # in run/$OUT/bef<value> (-pardir).
+  PD="-pardir bef$BEF"
 
-# 4. Online: always -n 1.
-# The sample mesh lives on rank 0 and -n>1 deadlocks in readSP.
-$RUN -n 1 laghos -o $OUT $P -bef $TEST -online -romhr -romsns \
-     $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE -lqnnls
+  # Ground truth: FOM run at the testing parameter, for -soldiff.
+  # Its solution files are per rank, so it uses the restore N.
+  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -writesol \
+       -visit --visitfilename truth_$BEF
 
-# 5. Restore
-$RUN -n $NP laghos -o $OUT $P -bef $TEST -restore -soldiff -romsns \
-     $OS_ON -nwin $NWIN -hrsamptype $TYPE -visit --visitfilename rom
+  # Online prep (parallel).
+  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrprep \
+       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
+       -lqnnls -maxnnls 500
+
+  # Online: always -n 1.
+  # The sample mesh lives on rank 0 and -n>1 deadlocks in readSP.
+  $RUN -n 1 laghos -o $OUT $PD $P -bef $BEF -online -romhr \
+       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE -lqnnls
+
+  # Restore
+  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -restore -soldiff \
+       -romsns $OS_ON -nwin $NWIN -hrsamptype $TYPE \
+       -visit --visitfilename rom_$BEF
+done
