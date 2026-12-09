@@ -577,10 +577,22 @@ void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
     Array<double> const& w_el = ir0->GetWeights();
     MFEM_VERIFY(w_el.Size() == nqe, "");
 
+    // Each training parameter's snapshots are deviations from its own
+    // window offset, which is added back in SetStateFromTrueDOFs.
+    // The initial-state snapshot (s = -1) uses the member offset.
+    const bool paramOffsets = UseParamOffsets(nsets);
+    CAROM::Vector osX(tH1size, true);
+    CAROM::Vector osV(tH1size, true);
+    CAROM::Vector osE(tL2size, true);
+
     int oss = 0;
     const int s0 = input.window == 0 ? -1 : 0;
     for (int s=s0; s<nsets; ++s)
     {
+        const bool useOs = paramOffsets && s >= 0;
+        if (useOs)
+            ReadParamOffsets(s, input.window, osX, osV, osE);
+
         const int nsnap_s = (s == -1) ? 1 : allnsnap[s];
         for (int i=0; i<nsnap_s; ++i)
         {
@@ -621,7 +633,10 @@ void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
                 }
             }
 
-            SetStateFromTrueDOFs(x_i, v_i, e_i, S);
+            if (useOs)
+                SetStateFromTrueDOFs(x_i, v_i, e_i, S, &osX, &osV, &osE);
+            else
+                SetStateFromTrueDOFs(x_i, v_i, e_i, S);
 
             // NOTE: after SetStateFromTrueDOFs, gfH1 is the V-component of S
             input.FOMoper->ResetQuadratureData();
@@ -866,10 +881,22 @@ void ROM_Basis::SetupEQP_En_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
     Array<double> const& w_el = ir0->GetWeights();
     MFEM_VERIFY(w_el.Size() == nqe, "");
 
+    // Each training parameter's snapshots are deviations from its own
+    // window offset, which is added back in SetStateFromTrueDOFs.
+    // The initial-state snapshot (s = -1) uses the member offset.
+    const bool paramOffsets = UseParamOffsets(nsets);
+    CAROM::Vector osX(tH1size, true);
+    CAROM::Vector osV(tH1size, true);
+    CAROM::Vector osE(tL2size, true);
+
     int oss = 0;
     const int s0 = input.window == 0 ? -1 : 0;
     for (int s=s0; s<nsets; ++s)
     {
+        const bool useOs = paramOffsets && s >= 0;
+        if (useOs)
+            ReadParamOffsets(s, input.window, osX, osV, osE);
+
         const int nsnap_s = (s == -1) ? 1 : allnsnap[s];
         for (int i=0; i<nsnap_s; ++i)
         {
@@ -908,7 +935,10 @@ void ROM_Basis::SetupEQP_En_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
                 }
             }
 
-            SetStateFromTrueDOFs(x_i, v_i, e_i, S);
+            if (useOs)
+                SetStateFromTrueDOFs(x_i, v_i, e_i, S, &osX, &osV, &osE);
+            else
+                SetStateFromTrueDOFs(x_i, v_i, e_i, S);
 
             // NOTE: after SetStateFromTrueDOFs, gfH1 is the V-component of S
             input.FOMoper->ResetQuadratureData();

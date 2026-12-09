@@ -1346,7 +1346,10 @@ void LoadParametricSnapshots(const int nsets, const std::string *basename,
 }
 
 void ROM_Basis::SetStateFromTrueDOFs(Vector const& x, Vector const& v,
-                                     Vector const& e, Vector & S)
+                                     Vector const& e, Vector & S,
+                                     const CAROM::Vector *osX,
+                                     const CAROM::Vector *osV,
+                                     const CAROM::Vector *osE)
 {
     MFEM_VERIFY(S.Size() == 2*H1size + L2size, "");
     MFEM_VERIFY(x.Size() == tH1size, "");
@@ -1361,13 +1364,19 @@ void ROM_Basis::SetStateFromTrueDOFs(Vector const& x, Vector const& v,
     // loaded, so add it back here as well (absorbOffset).
     const bool addOffset = offsetInit || absorbOffset;
 
+    // Use the given offsets if any (per training parameter), else the
+    // member offsets.
+    const CAROM::Vector *offX = osX ? osX : initX;
+    const CAROM::Vector *offV = osV ? osV : initV;
+    const CAROM::Vector *offE = osE ? osE : initE;
+
     // Set X component of S
     mfH1 = x;
     if (addOffset)
     {
         for (int i=0; i<tH1size; ++i)
         {
-            mfH1[i] += (*initX)(i);
+            mfH1[i] += (*offX)(i);
         }
     }
 
@@ -1384,7 +1393,7 @@ void ROM_Basis::SetStateFromTrueDOFs(Vector const& x, Vector const& v,
     {
         for (int i=0; i<tH1size; ++i)
         {
-            mfH1[i] += (*initV)(i);
+            mfH1[i] += (*offV)(i);
         }
     }
 
@@ -1401,7 +1410,7 @@ void ROM_Basis::SetStateFromTrueDOFs(Vector const& x, Vector const& v,
     {
         for (int i=0; i<tL2size; ++i)
         {
-            mfL2[i] += (*initE)(i);
+            mfL2[i] += (*offE)(i);
         }
     }
 
@@ -1411,6 +1420,35 @@ void ROM_Basis::SetStateFromTrueDOFs(Vector const& x, Vector const& v,
     {
         S[(2 * H1size) + i] = (*gfL2)[i];
     }
+}
+
+bool ROM_Basis::UseParamOffsets(const int nsets) const
+{
+    // The NNLS snapshots of training parameter p are deviations from p's
+    // own window offset, so that offset must be added back.
+    // Only interpolateOffset stores offsets per parameter.
+    // Other offset types store a single offset, which is exact only for
+    // a single training parameter.
+    if (!(offsetInit || absorbOffset)) return false;
+    if (offsetType == interpolateOffset) return true;
+
+    MFEM_VERIFY(nsets == 1, "EQP with offsets and multiple training "
+                "parameters requires -rostype interpolate.");
+    return false;
+}
+
+void ROM_Basis::ReadParamOffsets(const int paramID, const int window,
+                                 CAROM::Vector& osX, CAROM::Vector& osV,
+                                 CAROM::Vector& osE) const
+{
+    // Window 0 offsets are written offline, the others by the merge.
+    const std::string path_init = basename + "/ROMoffset" +
+                                  basisIdentifier + "/param" +
+                                  std::to_string(paramID) + "_init";
+
+    osX.read(path_init + "X" + std::to_string(window));
+    osV.read(path_init + "V" + std::to_string(window));
+    osE.read(path_init + "E" + std::to_string(window));
 }
 
 void ROM_Basis::SetupHyperreduction(ParFiniteElementSpace *H1FESpace,

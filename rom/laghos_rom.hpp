@@ -1142,8 +1142,22 @@ private:
 
     void SampleMeshAddInitialState(Vector &usp) const;
 
+    // Set the full state S from true-dof deviations x, v, e, adding back
+    // the offsets osX, osV, osE (the member offsets if null).
     void SetStateFromTrueDOFs(Vector const& x, Vector const& v,
-                              Vector const& e, Vector & S);
+                              Vector const& e, Vector & S,
+                              const CAROM::Vector *osX = nullptr,
+                              const CAROM::Vector *osV = nullptr,
+                              const CAROM::Vector *osE = nullptr);
+
+    // Whether the EQP NNLS snapshots of each training parameter use that
+    // parameter's own window offsets (interpolateOffset only).
+    bool UseParamOffsets(const int nsets) const;
+
+    // Read the window offsets of training parameter paramID.
+    void ReadParamOffsets(const int paramID, const int window,
+                          CAROM::Vector& osX, CAROM::Vector& osV,
+                          CAROM::Vector& osE) const;
 
     void SetupEQP_Force(std::vector<const CAROM::Matrix*> snapX,
                         std::vector<const CAROM::Matrix*> snapV,
