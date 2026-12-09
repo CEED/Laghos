@@ -280,6 +280,13 @@ parameter, so V1 and V2 stay valid.
   by construction; a `-nset` flag in `laghos` would need to be kept
   in step with the merge by hand.
   Without this fix the Step 1 path for `s >= 1` was never reached.
+- **`Welems` path with `-pardir`** (`laghos_eqp.cpp`, both
+  `SetupEQP_Force` and `SetupEQP_En_Force`): prep wrote
+  `WelemsV<w>`/`WelemsE<w>` to `run/$OUT`, but the online stage reads
+  them from the testing folder, like the `nnls*` files next to them.
+  The two coincide without `-pardir`, so only the two-test-value
+  scripts exposed it; prep now writes them to the testing folder.
+  All other prep outputs are read back from where they are written.
 
 ## Validation sequence
 

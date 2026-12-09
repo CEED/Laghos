@@ -440,14 +440,14 @@ void ROM_Basis::SetupEQP_Force(std::vector<const CAROM::Matrix*> snapX,
     }
 
     ExtractMatrixElementRowsAndWrite(elems, input.H1FESpace, Wmat,
-                                     *input.basename + "/WelemsV" +
-                                     std::to_string(input.window),
-                                     input.rank, input.nprocs);
+        GetTestingParameterBasename() + "/WelemsV"
+        + std::to_string(input.window),
+        input.rank, input.nprocs);
 
     ExtractMatrixElementRowsAndWrite(elems, input.L2FESpace, Wmat_E,
-                                     *input.basename + "/WelemsE" +
-                                     std::to_string(input.window),
-                                     input.rank, input.nprocs);
+        GetTestingParameterBasename() + "/WelemsE"
+        + std::to_string(input.window),
+        input.rank, input.nprocs);
 }
 
 void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
@@ -1175,14 +1175,14 @@ void ROM_Basis::SetupEQP_En_Force(std::vector<const CAROM::Matrix*> snapX,
     }
 
     ExtractMatrixElementRowsAndWrite(elems, input.H1FESpace, Wmat,
-                                     *input.basename + "/WelemsV" +
-                                     std::to_string(input.window),
-                                     input.rank, input.nprocs);
+        GetTestingParameterBasename() + "/WelemsV"
+        + std::to_string(input.window),
+        input.rank, input.nprocs);
 
     ExtractMatrixElementRowsAndWrite(elems, input.L2FESpace, Wmat_E,
-                                     *input.basename + "/WelemsE" +
-                                     std::to_string(input.window),
-                                     input.rank, input.nprocs);
+        GetTestingParameterBasename() + "/WelemsE"
+        + std::to_string(input.window),
+        input.rank, input.nprocs);
 
     // Compute and write the reduced unit-energy vector
     // oneEhat = Phi_e^T M_e 1_E, where 1_E is the all-ones coefficient
