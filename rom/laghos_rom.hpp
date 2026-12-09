@@ -883,7 +883,11 @@ public:
     // Mass-induced modified Gram-Schmidt (var: 0 position Euclidean,
     // 1 velocity, 2 energy), orthonormalizing basisMat columns so that
     // basisMat^T M basisMat = I (M = identity for the Euclidean case).
-    void MassGramSchmidt(const int var, CAROM::Matrix* basisMat);
+    // Columns from firstDroppable on are dropped if numerically
+    // dependent (relative test); returns the number dropped.
+    int MassGramSchmidt(const int var,
+                        std::shared_ptr<CAROM::Matrix>& basisMat,
+                        const int firstDroppable);
     double MassInnerProduct(const int var, const CAROM::Matrix* basisMat,
                             const int id1, const int id2);
 

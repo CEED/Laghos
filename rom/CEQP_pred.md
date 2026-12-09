@@ -141,12 +141,16 @@ Estimated size: about 50 new lines; the rest is moved code.
 Files: `laghos_rom.cpp`, `laghos_rom.hpp`.
 
 - `MassGramSchmidt(var, basis, firstDroppable)`: columns from
-  `firstDroppable` onward (1_E and the absorbed offsets) are dropped,
-  with a printed message, when they are numerically dependent on the
+  `firstDroppable` onward (the absorbed offsets) are dropped, with a
+  printed message, when they are numerically dependent on the
   preceding columns (criterion below).
-  Earlier (POD) columns keep the hard abort.
-- Returns the new column count; the caller updates `rdimx`, `rdimv`
-  or `rdime`.
+  Earlier columns (POD and 1_E) keep the hard abort.
+- 1_E is not droppable: conservation requires it in the span.
+  Dropping a nearly dependent 1_E would leave it in the span only to
+  about `tol`, degrading conservation to that level, while keeping it
+  puts it in the span to round-off.
+- Returns the number of dropped columns; the caller subtracts it from
+  `rdimx`, `rdimv` or `rdime`.
   The `rdim*_<w>` files written afterwards carry the final sizes to
   the online run.
 - The decision uses global inner products, so it is rank-invariant.

@@ -2108,40 +2108,92 @@ double ROM_Basis::MassInnerProduct(const int var, const CAROM::Matrix* basisMat,
     return inner_prod;
 }
 
-void ROM_Basis::MassGramSchmidt(const int var, CAROM::Matrix* basisMat)
+int ROM_Basis::MassGramSchmidt(const int var,
+                               std::shared_ptr<CAROM::Matrix>& basisMat,
+                               const int firstDroppable)
 {
     // Mass-induced modified Gram-Schmidt with double orthogonalization.
     // The columns of basisMat are orthonormalized with respect to the
     // mass induced inner product, so that basisMat^T M basisMat = I.
     // Each rank owns its true-dof rows, so the column updates are
     // rank-local; the global coupling is in MassInnerProduct.
+    // Columns from firstDroppable on (absorbed offsets) are dropped if
+    // numerically dependent on the preceding ones.
+    // The test is relative: the residual's round-off is about eps times
+    // the column's norm before orthogonalization (n0), so the ratio
+    // n1 / n0 sets the accuracy of the new direction.
+    // Earlier columns abort if dependent.
+    // The decision uses global inner products, so it is rank-invariant.
+    // Returns the number of dropped columns.
+    const double dropTol = 1.0e-10;
     const int nrows = basisMat->numRows();
     const int ncols = basisMat->numColumns();
+    CAROM::Matrix* B = basisMat.get();
 
+    // Columns 0..kept-1 hold the orthonormalized kept columns.
+    int kept = 0;
     for (int work=0; work<ncols; ++work)
     {
+        const bool droppable = (work >= firstDroppable);
+
+        // Norm before orthogonalization, for the dependence test.
+        double n0 = 0.0;
+        if (droppable)
+            n0 = sqrt(std::max(MassInnerProduct(var, B, work, work), 0.0));
+
         // Orthogonalize the working column twice for numerical stability.
         for (int pass=0; pass<2; ++pass)
         {
-            for (int col=0; col<work; ++col)
+            for (int col=0; col<kept; ++col)
             {
                 const double factor =
-                    MassInnerProduct(var, basisMat, col, work);
+                    MassInnerProduct(var, B, col, work);
                 for (int row=0; row<nrows; ++row)
-                    (*basisMat)(row, work) -= factor * (*basisMat)(row, col);
+                    (*B)(row, work) -= factor * (*B)(row, col);
             }
         }
 
-        // Normalize the working column.
-        const double norm2 = MassInnerProduct(var, basisMat, work, work);
-        MFEM_VERIFY(norm2 > 1.0e-15,
-                    "Mass Gram-Schmidt: near-zero column, the basis may "
-                    "be mass rank deficient.");
+        // Normalize the working column, or drop it.
+        const double norm2 = MassInnerProduct(var, B, work, work);
+        if (droppable)
+        {
+            const double n1 = sqrt(std::max(norm2, 0.0));
+            // This also drops a zero column (n0 = 0).
+            const bool drop = (n1 <= dropTol * n0);
+            if (rank == 0)
+                cout << "Mass Gram-Schmidt var " << var
+                     << ": appended column " << work
+                     << " norm before " << n0 << ", after " << n1
+                     << ", ratio " << ((n0 > 0.0) ? n1 / n0 : 0.0)
+                     << (drop ? ", dropped (dependent)" : ", kept")
+                     << endl;
+            if (drop) continue;
+        }
+        else
+        {
+            MFEM_VERIFY(norm2 > 1.0e-15,
+                        "Mass Gram-Schmidt: near-zero column, the basis may "
+                        "be mass rank deficient.");
+        }
 
         const double inv_norm = 1.0 / sqrt(norm2);
         for (int row=0; row<nrows; ++row)
-            (*basisMat)(row, work) *= inv_norm;
+            (*B)(row, work) *= inv_norm;
+
+        // Compact the kept columns after a drop.
+        if (kept != work)
+        {
+            for (int row=0; row<nrows; ++row)
+                (*B)(row, kept) = (*B)(row, work);
+        }
+        ++kept;
     }
+
+    MFEM_VERIFY(kept > 0, "Mass Gram-Schmidt: all columns dropped.");
+    if (kept < ncols)
+        basisMat = basisMat->getFirstNColumns(kept);
+
+    return ncols - kept;
 }
 
 void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
@@ -2213,6 +2265,11 @@ void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
 
     if (hyperreductionSamplingType == eqp_energy)
     {
+        // Columns appended from these indices on are absorbed offsets,
+        // which the Gram-Schmidt below drops if numerically dependent.
+        const int firstAbsX = basisX->numColumns();
+        const int firstAbsV = basisV->numColumns();
+
         // With window-dependent offsets the online run is offset-free,
         // and each variable's per-window offset is absorbed as an extra
         // basis column.
@@ -2245,6 +2302,9 @@ void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
         // Append the unit-energy column to Phi_e (condition 2).
         EnrichEnergyBasisWithUnit();
 
+        // The unit-energy column is never dropped (condition 2).
+        const int firstAbsE = basisE->numColumns();
+
         if (absorbOffset)
         {
             // Absorb the energy offset as the last E basis column, after
@@ -2259,10 +2319,11 @@ void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
         // matrices are identity (Mhat_v = Mhat_e = I).
         // This removes the need for any reduced mass-matrix inverse in
         // the online force assembly.
+        // Numerically dependent absorbed columns are dropped.
         if (absorbOffset)
-            MassGramSchmidt(0, basisX.get());
-        MassGramSchmidt(1, basisV.get());
-        MassGramSchmidt(2, basisE.get());
+            rdimx -= MassGramSchmidt(0, basisX, firstAbsX);
+        rdimv -= MassGramSchmidt(1, basisV, firstAbsV);
+        rdime -= MassGramSchmidt(2, basisE, firstAbsE);
     }
 
     if (isEQP(hyperreductionSamplingType)) return;
