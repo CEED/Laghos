@@ -212,6 +212,20 @@ void VerifyOfflineParam(int& dim, double& dt, ROM_Options& romOptions,
         dim = std::stoi(words[0]);
         dt = std::stod(words[1]);
         romOptions.VTos = std::stod(words[6]);
+
+        // Each offline run appends one parameter row after the header.
+        // The EQP NNLS reads the merged snapshots of every row.
+        int nrows = 0;
+        while (std::getline(opin, line))
+        {
+            split_line(line, words);
+            if (words.empty()) continue;
+            MFEM_VERIFY(nrows == 0 || std::stoi(words[0]) == nrows,
+                        "Offline parameter rows must be indexed 0, 1, ...");
+            nrows++;
+        }
+        MFEM_VERIFY(nrows > 0, "No parameter row in offline record.");
+        romOptions.numOfflineParameters = nrows;
     }
 
     opin.close();

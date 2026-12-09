@@ -279,7 +279,7 @@ struct ROM_Options
     // snapshot sampling frequency (sample every sampfreq timestep)
     int sampfreq = 1;
 
-    // TODO: input this. Currently hard-coded for reproductive EQP.
+    // Number of training parameters, set online from the offline record.
     int numOfflineParameters = 1;
 
     bool squareSV = true;

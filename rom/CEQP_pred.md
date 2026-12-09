@@ -242,6 +242,27 @@ As built:
 - `SDIM=2000` covers the long horizon: the reproductive tf = 0.3 run
   took 451 steps (about 900 snapshots), and `-bef 1.1` adds about 5%.
 
+### Fixes found in validation (V3)
+
+Both affect BEQP too; neither changes runs with one training
+parameter, so V1 and V2 stay valid.
+
+- **Merge, sparse windows** (`merge.cpp`, `MergeSamplingWindow`):
+  a trajectory holding only its window offset wrote a zero-column
+  `mparam` matrix and aborted; it now writes the single zero column
+  (see "Risks").
+- **K training sets in the EQP NNLS** (`laghos_utils.cpp`,
+  `VerifyOfflineParam`): `ROM_Options::numOfflineParameters` was
+  hard-coded to 1 (an upstream TODO), so prep built the NNLS from
+  `mparam0` only, whatever `-nset` the merge used.
+  The online stages now set it to the number of parameter rows of
+  `offline_param.csv` (one per offline run), verifying that rows past
+  the first are indexed 1, 2, ...
+  The same file drives the IDW offset interpolation, so the two agree
+  by construction; a `-nset` flag in `laghos` would need to be kept
+  in step with the merge by hand.
+  Without this fix the Step 1 path for `s >= 1` was never reached.
+
 ## Validation sequence
 
 - **V1 (unchanged reproductive)**: after Steps 1-3, the long-horizon
@@ -249,12 +270,18 @@ As built:
   match the current outputs.
 - **V2 (plumbing check)**: `-rostype interpolate` with `-nset 1`,
   tested at the training parameter, must match V1 for both methods.
-- **V3 (R3 effect)**: K = 2, tested at one of the training
-  parameters; compare BEQP with and without the Step 1 fix.
+- **V3 (K = 2 plumbing)**: K = 2, tested at a training parameter
+  (0.9): prep must use both trajectories' snapshots, each rebuilt
+  with its own offset.
+  V3 cannot measure the R3 effect: at a training parameter the
+  pre-fix shared offset equals that parameter's own, so only the
+  other parameter's snapshots are wrong.
 - **V4 (predictive, short horizon)**: train at 0.9 and 1.1, test at
   1.0.
   - CEQP energy conserved to about 1e-14.
   - Errors compared against BEQP.
+  - R3 effect: BEQP with and without the Step 1 fix; at 1.0 the
+    pre-fix shared offset is wrong for every training snapshot.
   - Repeated at 2 ranks to check rank invariance.
 
 ### Run recipes
@@ -275,11 +302,19 @@ logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
   It must match V1: the offsets read under `interpolate` are the
   same vectors the merge and offline runs save under `load`.
 - **V3**: `TEST=0.9 OUT=sedov_v3_<m>`.
-  For BEQP "without the fix", run the same command on a checkout of
-  commit `ea19c26` (before Step 1).
-  CEQP has no "before" (interpolate absorption is new).
+  Check that each prep window reports about twice the snapshots of a
+  single trajectory ("NNLS using ... N snapshots") and opens both
+  `param0_init*` and `param1_init*` offsets.
+  The first V3 run (2026-12-09, before the `numOfflineParameters`
+  fix) used `mparam0` only; its pre-fix BEQP run matched the post-fix
+  one, as expected.
 - **V4**: the defaults (`OUT=sedov_v4_<m>`), then on 2 ranks
   `NP=2 OUT=sedov_v4r2_<m>`.
+  For BEQP without the Step 1 fix, use `laghos` built from commit
+  `ea19c26` with the `numOfflineParameters` fix ported
+  (`laghos_utils.cpp`), and the current `merge`, with
+  `OUT=sedov_v4_beqp_pre`.
+  CEQP has no "before" (interpolate absorption is new).
 
 Name each log after its `OUT`, e.g.
 `> tests/mytests/testing/sedov_v1_<m>.out 2>&1`.
@@ -308,6 +343,12 @@ the paper's predictive results, and runs after V1-V4 pass.
   this code base before (all earlier EQP runs used `-nset 1` with
   training equal to testing), and BEQP's rank sensitivity is still an
   open issue.
+- **NNLS with K > 1, first use**: the multi-parameter loops in
+  `laghos_eqp.cpp` never ran before the `numOfflineParameters` fix.
+  One assumption to watch: `Gt` is sized by the largest per-variable
+  snapshot total, but filled per parameter by its largest
+  per-variable count; the two agree only if the same variable is the
+  longest for every parameter (true when X, V and E counts are equal).
 - **Merge, sparse windows (found in V3, fixed)**: with K = 2 the
   coarser trajectory (`-bef 0.9`, larger dt) can hold only its window
   offset in a late window, since EQP merge also drops each
