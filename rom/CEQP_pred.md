@@ -33,7 +33,9 @@ energy is the projected blast delta scaled by `-bef`.
 With two training points in one dimension, the IDW weights
 (inverse distance, normalized) reduce to linear interpolation.
 Hence, with training values bracketing the test value, the
-interpolated window-0 offset equals the exact test initial condition.
+interpolated window-0 offset equals the exact test initial condition
+(to round-off: the two distances 1.0 - 0.9 and 1.1 - 1.0 differ in
+the last bits).
 This no longer holds for K >= 3.
 
 ## Background: the predictive flow
@@ -198,10 +200,19 @@ Estimated size: about 40 lines.
 
 ### Step 4: predictive run scripts
 
-New directory `tests/mytests/predictive/`, with `sedov_beqp.sh` and
-`sedov_ceqp.sh`, adapted from the reproductive scripts.
-Keep the paper discretization; shorten only the horizon for the first
-runs.
+Two script pairs, adapted from the reproductive scripts:
+
+- `tests/mytests/testing/sedov_pred_<m>.sh`: the validation runs
+  V1-V4 (below); short horizon by default.
+  The existing short-horizon reproductive tests in that folder were
+  renamed with a `_rep` suffix (`sedov_rep.sh`, `gresho_rep.sh`,
+  `taylor_rep.sh`, `triple_rep.sh`).
+- `tests/mytests/predictive/sedov_<m>.sh`: the long-horizon production
+  run whose results go into the paper (see "Production run" below),
+  named like the scripts in `tests/mytests/reproductive/`.
+
+Here `<m>` is `beqp` or `ceqp`.
+Both keep the paper discretization.
 
 1. Two offline runs: `-rpar 0 -bef 0.9` and `-rpar 1 -bef 1.1`, with
    `-romos -rostype interpolate` and no `-writesol`.
@@ -215,19 +226,76 @@ Prep writes parameter-specific files into the training directory, so
 only one test parameter is run per output directory at a time.
 No `-pardir` plumbing is needed.
 
+As built:
+
+- Validation scripts: `TF` (default 0.02), `TRAIN` (default
+  "0.9 1.1"), `TEST` (default 1.0), `OSTYPE` (default interpolate),
+  `OUT` (default `sedov_v4_<m>`) and `NP` can be set from the
+  environment, so one script serves all validation runs.
+- Production scripts: fixed settings, no environment overrides, so
+  the paper run cannot be altered by a stray variable.
+  Same pipeline as the validation scripts.
+- Each training run's VisIt output is `fom<p>`, the ground truth's is
+  `truth`, and restore's is `rom`.
+- The scripts refuse to start if `run/$OUT` exists, since files left
+  by an earlier run (offsets, `ROMsol`) would mix with the new one.
+- `SDIM=2000` covers the long horizon: the reproductive tf = 0.3 run
+  took 451 steps (about 900 snapshots), and `-bef 1.1` adds about 5%.
+
 ## Validation sequence
 
-- **V1 (unchanged reproductive)**: after Steps 1-3, short-horizon
-  reproductive Sedov BEQP and CEQP with `-rostype load` must match the
-  current outputs.
+- **V1 (unchanged reproductive)**: after Steps 1-3, the long-horizon
+  reproductive Sedov BEQP and CEQP runs with `-rostype load` must
+  match the current outputs.
 - **V2 (plumbing check)**: `-rostype interpolate` with `-nset 1`,
   tested at the training parameter, must match V1 for both methods.
 - **V3 (R3 effect)**: K = 2, tested at one of the training
   parameters; compare BEQP with and without the Step 1 fix.
-- **V4 (predictive)**: train at 0.9 and 1.1, test at 1.0.
+- **V4 (predictive, short horizon)**: train at 0.9 and 1.1, test at
+  1.0.
   - CEQP energy conserved to about 1e-14.
   - Errors compared against BEQP.
   - Repeated at 2 ranks to check rank invariance.
+
+### Run recipes
+
+All runs are from `code/new/rom`, with `<m>` = `beqp` or `ceqp`.
+Compare numbers (errors, energy differences, NNLS sizes), not whole
+logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
+
+- **V1**: `tests/mytests/testing/sedov_pred_<m>.sh` with
+  `OSTYPE=load TRAIN=1.0 TEST=1.0 TF=0.3 OUT=sedov_v1_<m>`.
+  These settings equal the reproductive scripts' (the ground truth
+  comes from a separate but identical FOM run), so the results must
+  match `tests/mytests/reproductive/sedov_<m>.out`.
+  That baseline (2026-12-07) postdates the last code commit before
+  Step 1; `tests/mytests/testing/sedov_rep1r.out` (2026-09-11, from
+  `sedov_rep.sh`) does not, so it is not a valid baseline.
+- **V2**: the same with `OSTYPE=interpolate OUT=sedov_v2_<m>`.
+  It must match V1: the offsets read under `interpolate` are the
+  same vectors the merge and offline runs save under `load`.
+- **V3**: `TEST=0.9 OUT=sedov_v3_<m>`.
+  For BEQP "without the fix", run the same command on a checkout of
+  commit `ea19c26` (before Step 1).
+  CEQP has no "before" (interpolate absorption is new).
+- **V4**: the defaults (`OUT=sedov_v4_<m>`), then on 2 ranks
+  `NP=2 OUT=sedov_v4r2_<m>`.
+
+Name each log after its `OUT`, e.g.
+`> tests/mytests/testing/sedov_v1_<m>.out 2>&1`.
+Every run writes only under `run/$OUT`, and the scripts refuse to
+start if it exists, so the reproductive `run/` data is never touched.
+
+## Production run
+
+The long-horizon predictive run is not a validation run: it produces
+the paper's predictive results, and runs after V1-V4 pass.
+
+- Scripts: `tests/mytests/predictive/sedov_<m>.sh`.
+- Settings: train at `-bef 0.9` and `1.1`, test at `1.0`,
+  `-rostype interpolate`, `-tf 0.3`, one rank for stages 1, 2, 3, 5.
+- Output directory: `run/sedov_pred_<m>`; log
+  `tests/mytests/predictive/sedov_<m>.out`.
 
 ## Risks
 

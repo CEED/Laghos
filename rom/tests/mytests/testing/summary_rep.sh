@@ -1,7 +1,9 @@
 #!/bin/bash
 # Summarize the BEQP/CEQP test outputs in one table, one row per run dir.
-# Each test script's stdout is expected in <name>.out next to this script.
-# Usage: summary.sh [file.out ...]  (default: all .out files here)
+# Each <problem>_rep.sh test's stdout is expected in
+# <problem>_rep<N>r.out next to this script (N = ranks).
+# Usage: summary_rep.sh [file.out ...]
+#   (default: the <problem>_rep*.out logs here, not summary_rep*.out)
 #
 # Columns:
 #   nwin       number of time windows (from the online prep stage)
@@ -12,7 +14,11 @@
 #   err X/V/E  restore relative errors of position, velocity, energy
 
 DIR=$(dirname "$0")
-if [ $# -gt 0 ]; then FILES="$@"; else FILES="$DIR"/*.out; fi
+if [ $# -gt 0 ]; then
+  FILES="$@"
+else
+  FILES=$(ls "$DIR"/*_rep*.out | grep -v '/summary_rep[^/]*$')
+fi
 
 awk '
 # Every laghos or merge run starts with an options block.
