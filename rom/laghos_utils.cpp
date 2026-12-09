@@ -194,7 +194,8 @@ void VerifyOfflineParam(int& dim, double& dt, ROM_Options& romOptions,
     const int recordedUseOffset = std::stoi(words[2]);
     const bool absorbOffsetMode =
         (romOptions.hyperreductionSamplingType == eqp_energy)
-        && (romOptions.offsetType == saveLoadOffset)
+        && (romOptions.offsetType == saveLoadOffset
+            || romOptions.offsetType == interpolateOffset)
         && (recordedUseOffset == 1) && (romOptions.useOffset == 0);
     MFEM_VERIFY(absorbOffsetMode || recordedUseOffset == romOptions.useOffset,
                 "-romos option does not match record.");

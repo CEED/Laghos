@@ -716,7 +716,8 @@ ROM_Basis::ROM_Basis(ROM_Options const& input, MPI_Comm comm_, const double sFac
       offsetType(input.offsetType),
       absorbOffset((input.hyperreductionSamplingType == eqp_energy)
                    && !input.useOffset
-                   && input.offsetType == saveLoadOffset),
+                   && (input.offsetType == saveLoadOffset
+                       || input.offsetType == interpolateOffset)),
       hyperreduce(input.hyperreduce), hyperreduce_prep(input.hyperreduce_prep),
       useGramSchmidt(input.GramSchmidt), lhoper(input.FOMoper),
       RK2AvgFormulation(input.RK2AvgSolver), basename(*input.basename), initSamples_basename(input.initSamples_basename),
@@ -780,7 +781,7 @@ ROM_Basis::ROM_Basis(ROM_Options const& input, MPI_Comm comm_, const double sFac
         mfH1.SetSize(tH1size);
         mfL2.SetSize(tL2size);
 
-        ReadSolutionBases(input.window);
+        ReadSolutionBases(input, input.window);
         if (spaceTime)
         {
             ReadTemporalBases(input.window);
@@ -866,88 +867,7 @@ ROM_Basis::ROM_Basis(ROM_Options const& input, MPI_Comm comm_, const double sFac
         else if (input.offsetType == interpolateOffset)
         {
             // Interpolate and save window dependent offsets in the online phase
-
-            // Calculation of coefficients of offset data using inverse distance weighting interpolation
-            std::ifstream infile_offlineParam(basename + "/offline_param" + input.basisIdentifier + ".csv");
-            MFEM_VERIFY(infile_offlineParam.is_open(), "Offline parameter record file does not exist.");
-            std::string line;
-            std::vector<std::string> words;
-            std::getline(infile_offlineParam, line);
-            int true_idx = -1;
-            double coeff_sum = 0.0;
-
-            // Compute the distances from online parameters to each offline parameter
-            while (std::getline(infile_offlineParam, line))
-            {
-                split_line(line, words);
-                paramID_list.push_back(std::stoi(words[0]));
-                double coeff = 0.0;
-                coeff += (input.rhoFactor - atof(words[1].c_str())) * (input.rhoFactor - atof(words[1].c_str()));
-                coeff += (input.blast_energyFactor - atof(words[2].c_str())) * (input.blast_energyFactor - atof(words[2].c_str()));
-                coeff += (input.atwoodFactor - atof(words[3].c_str())) * (input.atwoodFactor - atof(words[3].c_str()));
-                if (coeff == 0.0)
-                {
-                    true_idx = coeff_list.size();
-                }
-                coeff = 1.0 / sqrt(coeff);
-                coeff_sum += coeff;
-                coeff_list.push_back(coeff);
-            }
-
-            // Determine the coefficients with respect to the offline parameters
-            // The coefficients are inversely porportional to distances and form
-            // a convex combination of offset data
-            for (int param=0; param<paramID_list.size(); ++param)
-            {
-                if (true_idx >= 0)
-                {
-                    coeff_list[param] = (param == true_idx) ? 1.0 : 0.0;
-                }
-                else
-                {
-                    coeff_list[param] /= coeff_sum;
-                }
-            }
-            infile_offlineParam.close();
-
-            // Compute and save the interpolated offset
-            for (int i=0; i<tH1size; ++i)
-                (*initX)(i) = 0;
-            for (int i=0; i<tH1size; ++i)
-                (*initV)(i) = 0;
-            for (int i=0; i<tL2size; ++i)
-                (*initE)(i) = 0;
-
-            for (int param=0; param<paramID_list.size(); ++param)
-            {
-                CAROM::Vector *initX_off = 0;
-                CAROM::Vector *initV_off = 0;
-                CAROM::Vector *initE_off = 0;
-
-                initX_off = new CAROM::Vector(tH1size, true);
-                initV_off = new CAROM::Vector(tH1size, true);
-                initE_off = new CAROM::Vector(tL2size, true);
-
-                int paramID_off = paramID_list[param];
-                std::string path_init_off = basename + "/ROMoffset" + input.basisIdentifier + "/param" + std::to_string(paramID_off) + "_init" ; // paramID_off = 0, 1, 2, ...
-
-                initX_off->read(path_init_off + "X" + std::to_string(input.window));
-                initV_off->read(path_init_off + "V" + std::to_string(input.window));
-                initE_off->read(path_init_off + "E" + std::to_string(input.window));
-
-                for (int i=0; i<tH1size; ++i)
-                    (*initX)(i) += coeff_list[param] * (*initX_off)(i);
-                for (int i=0; i<tH1size; ++i)
-                    (*initV)(i) += coeff_list[param] * (*initV_off)(i);
-                for (int i=0; i<tL2size; ++i)
-                    (*initE)(i) += coeff_list[param] * (*initE_off)(i);
-            }
-            initX->write(path_init + "X" + std::to_string(input.window));
-            initV->write(path_init + "V" + std::to_string(input.window));
-            initE->write(path_init + "E" + std::to_string(input.window));
-
-            cout << "Interpolated init vectors X, V, E with norms " << initX->norm()
-                 << ", " << initV->norm() << ", " << initE->norm() << endl;
+            InterpolateOffsets(input, input.window);
         }
 
         // Energy-conserving EQP conserves energy only when the velocity
@@ -1996,22 +1916,135 @@ void ROM_Basis::AppendColumn(std::shared_ptr<CAROM::Matrix>& basisMat,
     basisMat = enriched;
 }
 
-void ROM_Basis::LoadAbsorptionOffsets(const int window)
+void ROM_Basis::InterpolateOffsets(ROM_Options const& input,
+                                   const int window)
 {
-    // Read the per-window saved offsets (the window-boundary first
-    // samples written in the offline phase) for column absorption.
+    // Inverse distance weighting (IDW) interpolation of the training
+    // parameters' window offsets to the online parameter.
+    // The result is stored in initX, initV, initE and saved.
+    std::string path_init = testing_parameter_basename + "/ROMoffset" +
+                            input.basisIdentifier + "/init";
+
+    // Calculation of coefficients of offset data using inverse distance
+    // weighting interpolation
+    std::ifstream infile_offlineParam(basename + "/offline_param" +
+                                      input.basisIdentifier + ".csv");
+    MFEM_VERIFY(infile_offlineParam.is_open(),
+                "Offline parameter record file does not exist.");
+    std::string line;
+    std::vector<std::string> words;
+    std::getline(infile_offlineParam, line);
+    int true_idx = -1;
+    double coeff_sum = 0.0;
+
+    paramID_list.clear();
+    coeff_list.clear();
+
+    // Compute the distances from online parameters to each offline parameter
+    while (std::getline(infile_offlineParam, line))
+    {
+        split_line(line, words);
+        paramID_list.push_back(std::stoi(words[0]));
+        const double drho = input.rhoFactor - atof(words[1].c_str());
+        const double dbef = input.blast_energyFactor -
+                            atof(words[2].c_str());
+        const double daf = input.atwoodFactor - atof(words[3].c_str());
+        double coeff = 0.0;
+        coeff += drho * drho;
+        coeff += dbef * dbef;
+        coeff += daf * daf;
+        if (coeff == 0.0)
+        {
+            true_idx = coeff_list.size();
+        }
+        coeff = 1.0 / sqrt(coeff);
+        coeff_sum += coeff;
+        coeff_list.push_back(coeff);
+    }
+
+    // Determine the coefficients with respect to the offline parameters
+    // The coefficients are inversely porportional to distances and form
+    // a convex combination of offset data
+    for (int param=0; param<paramID_list.size(); ++param)
+    {
+        if (true_idx >= 0)
+        {
+            coeff_list[param] = (param == true_idx) ? 1.0 : 0.0;
+        }
+        else
+        {
+            coeff_list[param] /= coeff_sum;
+        }
+    }
+    infile_offlineParam.close();
+
+    // Compute and save the interpolated offset
+    for (int i=0; i<tH1size; ++i)
+        (*initX)(i) = 0;
+    for (int i=0; i<tH1size; ++i)
+        (*initV)(i) = 0;
+    for (int i=0; i<tL2size; ++i)
+        (*initE)(i) = 0;
+
+    CAROM::Vector initX_off(tH1size, true);
+    CAROM::Vector initV_off(tH1size, true);
+    CAROM::Vector initE_off(tL2size, true);
+
+    for (int param=0; param<paramID_list.size(); ++param)
+    {
+        // paramID_off = 0, 1, 2, ...
+        int paramID_off = paramID_list[param];
+        std::string path_init_off = basename + "/ROMoffset" +
+                                    input.basisIdentifier + "/param" +
+                                    std::to_string(paramID_off) + "_init";
+
+        initX_off.read(path_init_off + "X" + std::to_string(window));
+        initV_off.read(path_init_off + "V" + std::to_string(window));
+        initE_off.read(path_init_off + "E" + std::to_string(window));
+
+        for (int i=0; i<tH1size; ++i)
+            (*initX)(i) += coeff_list[param] * initX_off(i);
+        for (int i=0; i<tH1size; ++i)
+            (*initV)(i) += coeff_list[param] * initV_off(i);
+        for (int i=0; i<tL2size; ++i)
+            (*initE)(i) += coeff_list[param] * initE_off(i);
+    }
+    initX->write(path_init + "X" + std::to_string(window));
+    initV->write(path_init + "V" + std::to_string(window));
+    initE->write(path_init + "E" + std::to_string(window));
+
+    cout << "Interpolated init vectors X, V, E with norms "
+         << initX->norm() << ", " << initV->norm() << ", "
+         << initE->norm() << endl;
+}
+
+void ROM_Basis::LoadAbsorptionOffsets(ROM_Options const& input,
+                                      const int window)
+{
+    // Load the per-window offsets for column absorption.
     // This is needed even though the online run is offset-free
     // (offsetInit is false), so it is decoupled from the offset machinery.
     if (initX == 0) initX = new CAROM::Vector(tH1size, true);
     if (initV == 0) initV = new CAROM::Vector(tH1size, true);
     if (initE == 0) initE = new CAROM::Vector(tL2size, true);
 
-    std::string path_init = testing_parameter_basename + "/ROMoffset" +
-                            basisIdentifier + "/init";
+    if (offsetType == interpolateOffset && !input.restore)
+    {
+        // Prep: interpolate the training offsets to the online parameter,
+        // and save them for restore.
+        InterpolateOffsets(input, window);
+    }
+    else
+    {
+        // saveLoadOffset: the window first samples saved by the merge.
+        // interpolateOffset restore: the offsets saved by prep.
+        std::string path_init = testing_parameter_basename + "/ROMoffset" +
+                                basisIdentifier + "/init";
 
-    initX->read(path_init + "X" + std::to_string(window));
-    initV->read(path_init + "V" + std::to_string(window));
-    initE->read(path_init + "E" + std::to_string(window));
+        initX->read(path_init + "X" + std::to_string(window));
+        initV->read(path_init + "V" + std::to_string(window));
+        initE->read(path_init + "E" + std::to_string(window));
+    }
 
     // norm() is collective on distributed vectors.
     // It must be called on all ranks.
@@ -2111,7 +2144,8 @@ void ROM_Basis::MassGramSchmidt(const int var, CAROM::Matrix* basisMat)
     }
 }
 
-void ROM_Basis::ReadSolutionBases(const int window)
+void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
+                                  const int window)
 {
     if (!useVX)
         basisV = ReadBasisROM(rank, basename + "/" + ROMBasisName::V + std::to_string(window) + basisIdentifier, tH1size, rdimv);
@@ -2179,9 +2213,11 @@ void ROM_Basis::ReadSolutionBases(const int window)
 
     if (hyperreductionSamplingType == eqp_energy)
     {
-        // With window-dependent offsets (saveLoadOffset) the online run
-        // is offset-free, and each variable's per-window offset (the
-        // window's first sample) is absorbed as an extra basis column.
+        // With window-dependent offsets the online run is offset-free,
+        // and each variable's per-window offset is absorbed as an extra
+        // basis column.
+        // The offset is the window's first sample (saveLoadOffset), or
+        // its interpolation to the online parameter (interpolateOffset).
         // This lets the offset-free bases represent the full initial
         // fields, and makes the velocity offset vanish structurally
         // (v_os = 0), so conservation holds for nonzero initial velocity.
@@ -2191,7 +2227,7 @@ void ROM_Basis::ReadSolutionBases(const int window)
             MFEM_VERIFY(!useXV && !useVX && !mergeXV,
                         "Offset absorption assumes separate X and V bases.");
 
-            LoadAbsorptionOffsets(window);
+            LoadAbsorptionOffsets(input, window);
 
             // Absorb the position offset as a new X basis column.
             AppendColumn(basisX, *initX);

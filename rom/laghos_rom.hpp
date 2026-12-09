@@ -853,7 +853,7 @@ public:
 
     void Init(ROM_Options const& input, Vector const& S);
 
-    void ReadSolutionBases(const int window);
+    void ReadSolutionBases(ROM_Options const& input, const int window);
     void ReadTemporalBases(const int window);
 
     // Energy-conserving EQP: append the unit-energy vector to the energy
@@ -868,10 +868,17 @@ public:
     void AppendColumn(std::shared_ptr<CAROM::Matrix>& basisMat,
                       const CAROM::Vector& col);
 
-    // Load the per-window saved offsets X<w>, V<w>, E<w> for column
-    // absorption in the offset-free energy-conserving EQP (these are
-    // the window-boundary first samples written in the offline phase).
-    void LoadAbsorptionOffsets(const int window);
+    // Load the per-window offsets X<w>, V<w>, E<w> for column
+    // absorption in the offset-free energy-conserving EQP.
+    // These are the window first samples (saveLoadOffset), or the
+    // training offsets interpolated to the online parameter
+    // (interpolateOffset).
+    void LoadAbsorptionOffsets(ROM_Options const& input, const int window);
+
+    // Interpolate the training parameters' window offsets to the online
+    // parameter (inverse distance weighting), into initX, initV, initE.
+    // The result is saved for the restore phase.
+    void InterpolateOffsets(ROM_Options const& input, const int window);
 
     // Mass-induced modified Gram-Schmidt (var: 0 position Euclidean,
     // 1 velocity, 2 energy), orthonormalizing basisMat columns so that
