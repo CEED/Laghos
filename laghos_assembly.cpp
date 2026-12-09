@@ -339,9 +339,9 @@ void ForceMult3D(const int NE,
 
       if (z == 0)
       {
-         MFEM_FOREACH_THREAD(q,x,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(q, x, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(l,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(l, y, Q1D, Q1D)
             {
                if (l < L1D) { B[q][l] = b(q,l); }
                if (l < D1D) { Bt[l][q] = bt(l,q); }
@@ -350,22 +350,22 @@ void ForceMult3D(const int NE,
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(lx,x,L1D)
+      MFEM_FOREACH_THREAD_STRIDE(lx, x, L1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(ly,y,L1D)
+         MFEM_FOREACH_THREAD_STRIDE(ly, y, L1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(lz,z,L1D)
+            MFEM_FOREACH_THREAD_STRIDE(lz, z, L1D, Q1D)
             {
                E[lx][ly][lz] = energy(lx,ly,lz,e);
             }
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(lz,z,L1D)
+      MFEM_FOREACH_THREAD_STRIDE(lz, z, L1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(ly,y,L1D)
+         MFEM_FOREACH_THREAD_STRIDE(ly, y, L1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qx,x,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
             {
                double u = 0.0;
                for (int lx = 0; lx < L1D; ++lx)
@@ -377,11 +377,11 @@ void ForceMult3D(const int NE,
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(lz,z,L1D)
+      MFEM_FOREACH_THREAD_STRIDE(lz, z, L1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(qy,y,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qx,x,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
             {
                double u = 0.0;
                for (int ly = 0; ly < L1D; ++ly)
@@ -393,11 +393,11 @@ void ForceMult3D(const int NE,
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(qz,z,Q1D)
+      MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(qy,y,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qx,x,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
             {
                double u = 0.0;
                for (int lz = 0; lz < L1D; ++lz)
@@ -411,11 +411,11 @@ void ForceMult3D(const int NE,
       MFEM_SYNC_THREAD;
       for (int c = 0; c < 3; ++c)
       {
-         MFEM_FOREACH_THREAD(qz,z,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(qx,x,Q1D)
+               MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
                {
                   const double esx = QQQ[qz][qy][qx] * sJit(qx,qy,qz,e,0,c);
                   const double esy = QQQ[qz][qy][qx] * sJit(qx,qy,qz,e,1,c);
@@ -427,11 +427,11 @@ void ForceMult3D(const int NE,
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(qz,z,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(hx,x,D1D)
+               MFEM_FOREACH_THREAD_STRIDE(hx, x, D1D, Q1D)
                {
                   double u = 0.0;
                   double v = 0.0;
@@ -449,11 +449,11 @@ void ForceMult3D(const int NE,
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(qz,z,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(hy,y,D1D)
+            MFEM_FOREACH_THREAD_STRIDE(hy, y, D1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(hx,x,D1D)
+               MFEM_FOREACH_THREAD_STRIDE(hx, x, D1D, Q1D)
                {
                   double u = 0.0;
                   double v = 0.0;
@@ -471,11 +471,11 @@ void ForceMult3D(const int NE,
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(hz,z,D1D)
+         MFEM_FOREACH_THREAD_STRIDE(hz, z, D1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(hy,y,D1D)
+            MFEM_FOREACH_THREAD_STRIDE(hy, y, D1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(hx,x,D1D)
+               MFEM_FOREACH_THREAD_STRIDE(hx, x, D1D, Q1D)
                {
                   double u = 0.0;
                   double v = 0.0;
@@ -494,11 +494,11 @@ void ForceMult3D(const int NE,
       }
       for (int c = 0; c < 3; ++c)
       {
-         MFEM_FOREACH_THREAD(hz,z,D1D)
+         MFEM_FOREACH_THREAD_STRIDE(hz, z, D1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(hy,y,D1D)
+            MFEM_FOREACH_THREAD_STRIDE(hy, y, D1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(hx,x,D1D)
+               MFEM_FOREACH_THREAD_STRIDE(hx, x, D1D, Q1D)
                {
                   const double v = velocity(hx,hy,hz,c,e);
                   if (fabs(v) < eps2)
@@ -755,9 +755,9 @@ void ForceMultTranspose3D(const int NE,
 
       if (z == 0)
       {
-         MFEM_FOREACH_THREAD(q,x,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(q, x, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(h,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(h, y, Q1D, Q1D)
             {
                if (h < D1D) { B[q][h] = b(q,h); }
                if (h < D1D) { G[q][h] = g(q,h); }
@@ -767,11 +767,11 @@ void ForceMultTranspose3D(const int NE,
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(qz,z,Q1D)
+      MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(qy,y,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qx,x,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
             {
                QQQ[qz][qy][qx] = 0.0;
             }
@@ -781,22 +781,22 @@ void ForceMultTranspose3D(const int NE,
 
       for (int c = 0; c < DIM; ++c)
       {
-         MFEM_FOREACH_THREAD(dx,x,D1D)
+         MFEM_FOREACH_THREAD_STRIDE(dx, x, D1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(dy,y,D1D)
+            MFEM_FOREACH_THREAD_STRIDE(dy, y, D1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(dz,z,D1D)
+               MFEM_FOREACH_THREAD_STRIDE(dz, z, D1D, Q1D)
                {
                   V[dx][dy][dz] = velocity(dx,dy,dz,c,e);
                }
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(dz,z,D1D)
+         MFEM_FOREACH_THREAD_STRIDE(dz, z, D1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(dy,y,D1D)
+            MFEM_FOREACH_THREAD_STRIDE(dy, y, D1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(qx,x,Q1D)
+               MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
                {
                   double u = 0.0;
                   double v = 0.0;
@@ -812,11 +812,11 @@ void ForceMultTranspose3D(const int NE,
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(dz,z,D1D)
+         MFEM_FOREACH_THREAD_STRIDE(dz, z, D1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(qx,x,Q1D)
+               MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
                {
                   double u = 0.0;
                   double v = 0.0;
@@ -834,11 +834,11 @@ void ForceMultTranspose3D(const int NE,
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(qz,z,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(qx,x,Q1D)
+               MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
                {
                   double u = 0.0;
                   double v = 0.0;
@@ -856,11 +856,11 @@ void ForceMultTranspose3D(const int NE,
             }
          }
          MFEM_SYNC_THREAD;
-         MFEM_FOREACH_THREAD(qz,z,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(qx,x,Q1D)
+               MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
                {
                   const double esx = QQQ0[qz][qy][qx] * sJit(qx,qy,qz,e,0,c);
                   const double esy = QQQ1[qz][qy][qx] * sJit(qx,qy,qz,e,1,c);
@@ -872,11 +872,11 @@ void ForceMultTranspose3D(const int NE,
          MFEM_SYNC_THREAD;
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(qz,z,Q1D)
+      MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(qy,y,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(lx,x,L1D)
+            MFEM_FOREACH_THREAD_STRIDE(lx, x, L1D, Q1D)
             {
                double u = 0.0;
                for (int qx = 0; qx < Q1D; ++qx)
@@ -888,11 +888,11 @@ void ForceMultTranspose3D(const int NE,
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(qz,z,Q1D)
+      MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(ly,y,L1D)
+         MFEM_FOREACH_THREAD_STRIDE(ly, y, L1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(lx,x,L1D)
+            MFEM_FOREACH_THREAD_STRIDE(lx, x, L1D, Q1D)
             {
                double u = 0.0;
                for (int qy = 0; qy < Q1D; ++qy)
@@ -904,11 +904,11 @@ void ForceMultTranspose3D(const int NE,
          }
       }
       MFEM_SYNC_THREAD;
-      MFEM_FOREACH_THREAD(lz,z,L1D)
+      MFEM_FOREACH_THREAD_STRIDE(lz, z, L1D, Q1D)
       {
-         MFEM_FOREACH_THREAD(ly,y,L1D)
+         MFEM_FOREACH_THREAD_STRIDE(ly, y, L1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(lx,x,L1D)
+            MFEM_FOREACH_THREAD_STRIDE(lx, x, L1D, Q1D)
             {
                double u = 0.0;
                for (int qz = 0; qz < Q1D; ++qz)

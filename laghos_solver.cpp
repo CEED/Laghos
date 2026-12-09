@@ -1301,9 +1301,9 @@ void QKernel(const int NE, const int NQ,
          double Jpi[DIM2];
          double ph_dir[DIM];
          double stressJiT[DIM2];
-         MFEM_FOREACH_THREAD(qx,x,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
                QUpdateBody<DIM>(NE, e, NQ, qx + qy * Q1D,
                                 use_viscosity, use_vorticity, h0, h1order, cfl, infinity,
@@ -1330,11 +1330,11 @@ void QKernel(const int NE, const int NQ,
          double Jpi[DIM2];
          double ph_dir[DIM];
          double stressJiT[DIM2];
-         MFEM_FOREACH_THREAD(qx,x,Q1D)
+         MFEM_FOREACH_THREAD_STRIDE(qx, x, Q1D, Q1D)
          {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
+            MFEM_FOREACH_THREAD_STRIDE(qy, y, Q1D, Q1D)
             {
-               MFEM_FOREACH_THREAD(qz,z,Q1D)
+               MFEM_FOREACH_THREAD_STRIDE(qz, z, Q1D, Q1D)
                {
                   QUpdateBody<DIM>(NE, e, NQ, qx + Q1D * (qy + qz * Q1D),
                                    use_viscosity, use_vorticity, h0, h1order, cfl, infinity,
