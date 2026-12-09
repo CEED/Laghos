@@ -47,6 +47,7 @@
 //
 
 #include <fstream>
+#include <string>
 #include <sys/time.h>
 #include <sys/resource.h>
 #include "laghos_solver.hpp"
@@ -308,14 +309,27 @@ int main(int argc, char *argv[])
    }
 
 #ifdef LAGHOS_USE_DEVICE_UMPIRE
+   // Match the GPU that Configure() will use, including an MFEM_DEVICE override.
+   [[maybe_unused]] const int pool_device_id =
+      Device::IsConfigured() ? Device::GetId() : dev;
+#if UMPIRE_VERSION_MAJOR > 4 || \
+    (UMPIRE_VERSION_MAJOR == 4 && UMPIRE_VERSION_MINOR >= 1)
+   const std::string device_resource = "DEVICE::" + std::to_string(pool_device_id);
+#elif defined(MFEM_USE_CUDA)
+   const std::string device_resource = pool_device_id == 0 ? "DEVICE" :
+                                       "DEVICE_" + std::to_string(pool_device_id);
+#else
+   // Older HIP resources allocate on the current device at allocation time.
+   const char *device_resource = "DEVICE";
+#endif
+
    auto &rm = umpire::ResourceManager::getInstance();
    const char * allocator_name = LAGHOS_DEVICE_ALLOCATOR_NAME;
    size_t umpire_dev_pool_size = ((size_t) dev_pool_size) * 1024 * 1024 * 1024;
    size_t umpire_dev_block_size = 512;
-   rm.makeAllocator<umpire::strategy::QuickPool>(allocator_name,
-                                                 rm.getAllocator("DEVICE"),
-                                                 umpire_dev_pool_size,
-                                                 umpire_dev_block_size);
+   rm.makeAllocator<umpire::strategy::QuickPool>(
+      allocator_name, rm.getAllocator(device_resource), umpire_dev_pool_size,
+      umpire_dev_block_size);
 
 #ifdef HYPRE_USING_UMPIRE
    HYPRE_SetUmpireDevicePoolName(allocator_name);
