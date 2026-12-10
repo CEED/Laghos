@@ -1319,10 +1319,6 @@ void QKernel(const int NE, const int NQ,
    }
    if (DIM == 3)
    {
-      // Each quadrature point is independent (no shared memory, no
-      // inter-thread communication), so map one thread per (element, qpt)
-      // with a flat launch instead of one Q1D^3 block per element. This keeps
-      // wavefronts full for low orders (Q1D^3 = 8 threads at Q1).
       MFEM_VERIFY(NQ == Q1D*Q1D*Q1D, "unexpected number of quadrature points");
       mfem::forall(NE*NQ, [=] MFEM_HOST_DEVICE (int i)
       {
