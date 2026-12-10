@@ -33,9 +33,13 @@ int ForwardPropagate(
    ::LaghosResults *results,
    const bool visualization,
    real_t &time,
-   real_t &dt)
+   real_t &dt,
+   ODESolver::StepData *step_data,
+   const ODEStepCallback &accepted_step_callback)
 {
    MFEM_VERIFY(final_time > 0.0, "final time must be positive");
+   MFEM_VERIFY(!accepted_step_callback || step_data,
+               "an accepted-step callback requires step data");
 
    socketstream vis_density, vis_velocity, vis_energy;
    constexpr int visport = 19916;
@@ -86,7 +90,14 @@ int ForwardPropagate(
       const real_t old_time = time;
       hydro.ResetTimeStepEstimate();
       hydro.ResetNewtonInfo();
-      ode_solver.Step(state, time, dt);
+      if (step_data)
+      {
+         ode_solver.Step(state, time, dt, step_data);
+      }
+      else
+      {
+         ode_solver.Step(state, time, dt);
+      }
 
       // This computes the accepted endpoint quadrature data. On acceptance it
       // intentionally remains current for reuse by the next step's first RK
@@ -159,6 +170,7 @@ int ForwardPropagate(
          continue;
       }
 
+      if (accepted_step_callback) { accepted_step_callback(*step_data); }
       const real_t dt_taken = dt;
       if (ode_solver_type <= 10 && dt_estimate > 1.25 * dt_taken)
       {

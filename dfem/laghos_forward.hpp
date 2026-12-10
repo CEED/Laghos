@@ -6,10 +6,15 @@
 
 #include "laghos_solver.hpp"
 
+#include <functional>
+
 struct LaghosResults;
 
 namespace mfem::hydrodynamics
 {
+
+using ODEStepCallback =
+   std::function<void(const ODESolver::StepData &)>;
 
 /// Advance @a state with the production Laghos adaptive time-integration
 /// algorithm. The accepted endpoint quadrature data remains cached so that
@@ -35,6 +40,8 @@ int ForwardPropagate(
    ::LaghosResults *results,
    bool visualization,
    real_t &time,
-   real_t &dt);
+   real_t &dt,
+   ODESolver::StepData *step_data = nullptr,
+   const ODEStepCallback &accepted_step_callback = {});
 
 } // namespace mfem::hydrodynamics

@@ -1061,9 +1061,25 @@ void RK2AvgSolver::Init(TimeDependentOperator &tdop)
 
 void RK2AvgSolver::Step(Vector &S, double &t, double &dt)
 {
+   Step(S, t, dt, nullptr);
+}
+
+void RK2AvgSolver::Step(Vector &S, double &t, double &dt,
+                        ODESolver::StepData *step_data)
+{
+   RK2AvgSolver::StepData *rk2avg_data =
+      dynamic_cast<RK2AvgSolver::StepData *>(step_data);
+   MFEM_VERIFY(!step_data || rk2avg_data,
+               "RK2AvgSolver requires RK2AvgStepData");
    const int h1 = hydro_oper->H1vsize;
 
    S0 = S;
+   if (rk2avg_data)
+   {
+      rk2avg_data->state = S0;
+      rk2avg_data->time = t;
+      rk2avg_data->dt = dt;
+   }
    Vector v0(S0, h1, h1);
    Vector dx_dt(dS_dt, 0, h1);
    Vector dv_dt(dS_dt, h1, h1);
@@ -1074,22 +1090,26 @@ void RK2AvgSolver::Step(Vector &S, double &t, double &dt)
    hydro_oper->UpdateQuadratureData(S);
    hydro_oper->SolveVelocity(S, dS_dt);
    add(v0, 0.5 * dt, dv_dt, V);
+   if (rk2avg_data) { rk2avg_data->velocity_stage1 = V; }
    hydro_oper->SolveEnergy(S, V, dS_dt);
    dx_dt = V;
    dx_dt.GetMemory().SyncAlias(dS_dt.GetMemory(), dx_dt.Size());
 
    // Stage 2: repeat at S0 + 0.5 dt dS_dt.
    add(S0, 0.5 * dt, dS_dt, S);
+   if (rk2avg_data) { rk2avg_data->midpoint = S; }
    hydro_oper->ResetQuadratureData();
    hydro_oper->UpdateMesh(S);
    hydro_oper->UpdateQuadratureData(S);
    hydro_oper->SolveVelocity(S, dS_dt);
    add(v0, 0.5 * dt, dv_dt, V);
+   if (rk2avg_data) { rk2avg_data->velocity_stage2 = V; }
    hydro_oper->SolveEnergy(S, V, dS_dt);
    dx_dt = V;
    dx_dt.GetMemory().SyncAlias(dS_dt.GetMemory(), dx_dt.Size());
 
    add(S0, dt, dS_dt, S);
+   if (rk2avg_data) { rk2avg_data->next = S; }
    hydro_oper->ResetQuadratureData();
    t += dt;
 }

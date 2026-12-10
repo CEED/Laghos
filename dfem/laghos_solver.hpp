@@ -366,12 +366,22 @@ public:
 
 class RK2AvgSolver : public HydroODESolver
 {
+public:
+   struct StepData : public ODESolver::StepData
+   {
+      Vector state, midpoint, velocity_stage1, velocity_stage2, next;
+      real_t time = 0.0, dt = 0.0;
+   };
+
 protected:
    Vector V, dS_dt, S0;
+
 public:
    RK2AvgSolver() { }
    void Init(TimeDependentOperator &tdop) override;
    void Step(Vector &S, double &t, double &dt) override;
+   void Step(Vector &S, double &t, double &dt,
+             ODESolver::StepData *step_data) override;
 };
 
 } // namespace mfem
