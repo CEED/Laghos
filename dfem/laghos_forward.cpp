@@ -8,38 +8,33 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <utility>
 
 namespace mfem::hydrodynamics
 {
 
-int ForwardPropagate(
-   BlockVector &state,
-   ODESolver &ode_solver,
-   LagrangianHydroOperator &hydro,
-   ParMesh &mesh,
-   ParGridFunction &position,
-   ParGridFunction &velocity,
-   ParGridFunction &energy,
-   ParGridFunction &density,
-   const real_t final_time,
-   const int ode_solver_type,
-   const int problem,
-   int nonlinear_retries,
-   const int vis_steps,
-   QuadratureFunction *velocity_qf,
-   QuadratureFunction *density_qf,
-   QuadratureFunction *energy_qf,
-   ParaViewDataCollection *paraview,
-   ::LaghosResults *results,
-   const bool visualization,
-   real_t &time,
-   real_t &dt,
-   ODESolver::StepData *step_data,
-   const ODEStepCallback &accepted_step_callback)
+int ForwardPropagate(BlockVector &state, ODESolver &ode_solver,
+                     LagrangianHydroOperator &hydro, ParMesh &mesh,
+                     ParGridFunction &position, ParGridFunction &velocity,
+                     ParGridFunction &energy, ParGridFunction &density,
+                     const real_t final_time, const int ode_solver_type,
+                     const int problem, int nonlinear_retries,
+                     const int vis_steps, QuadratureFunction *velocity_qf,
+                     QuadratureFunction *density_qf,
+                     QuadratureFunction *energy_qf,
+                     ParaViewDataCollection *paraview,
+                     ::LaghosResults *results, const bool visualization,
+                     real_t &time, real_t &dt,
+                     const AdjointStepCallback &accepted_step_callback)
 {
    MFEM_VERIFY(final_time > 0.0, "final time must be positive");
-   MFEM_VERIFY(!accepted_step_callback || step_data,
-               "an accepted-step callback requires step data");
+   AdjointODESolver *adjoint_solver = nullptr;
+   if (accepted_step_callback)
+   {
+      adjoint_solver = dynamic_cast<AdjointODESolver *>(&ode_solver);
+      MFEM_VERIFY(adjoint_solver,
+                  "step recording requires a Laghos AdjointODESolver");
+   }
 
    socketstream vis_density, vis_velocity, vis_energy;
    constexpr int visport = 19916;
@@ -90,9 +85,11 @@ int ForwardPropagate(
       const real_t old_time = time;
       hydro.ResetTimeStepEstimate();
       hydro.ResetNewtonInfo();
-      if (step_data)
+      AdjointODESolver::StepDataPtr step_data;
+      if (adjoint_solver)
       {
-         ode_solver.Step(state, time, dt, step_data);
+         step_data = adjoint_solver->NewStepData();
+         adjoint_solver->Step(state, time, dt, step_data.get());
       }
       else
       {
@@ -170,7 +167,10 @@ int ForwardPropagate(
          continue;
       }
 
-      if (accepted_step_callback) { accepted_step_callback(*step_data); }
+      if (accepted_step_callback)
+      {
+         accepted_step_callback(std::move(step_data));
+      }
       const real_t dt_taken = dt;
       if (ode_solver_type <= 10 && dt_estimate > 1.25 * dt_taken)
       {

@@ -13,35 +13,24 @@ struct LaghosResults;
 namespace mfem::hydrodynamics
 {
 
-using ODEStepCallback =
-   std::function<void(const ODESolver::StepData &)>;
+using AdjointStepCallback =
+   std::function<void(AdjointODESolver::StepDataPtr)>;
 
 /// Advance @a state with the production Laghos adaptive time-integration
 /// algorithm. The accepted endpoint quadrature data remains cached so that
 /// the first RK stage of the next step can reuse it.
-int ForwardPropagate(
-   BlockVector &state,
-   ODESolver &ode_solver,
-   LagrangianHydroOperator &hydro,
-   ParMesh &mesh,
-   ParGridFunction &position,
-   ParGridFunction &velocity,
-   ParGridFunction &energy,
-   ParGridFunction &density,
-   real_t final_time,
-   int ode_solver_type,
-   int problem,
-   int nonlinear_retries,
-   int vis_steps,
-   QuadratureFunction *velocity_qf,
-   QuadratureFunction *density_qf,
-   QuadratureFunction *energy_qf,
-   ParaViewDataCollection *paraview,
-   ::LaghosResults *results,
-   bool visualization,
-   real_t &time,
-   real_t &dt,
-   ODESolver::StepData *step_data = nullptr,
-   const ODEStepCallback &accepted_step_callback = {});
+int ForwardPropagate(BlockVector &state, ODESolver &ode_solver,
+                     LagrangianHydroOperator &hydro, ParMesh &mesh,
+                     ParGridFunction &position, ParGridFunction &velocity,
+                     ParGridFunction &energy, ParGridFunction &density,
+                     real_t final_time, int ode_solver_type, int problem,
+                     int nonlinear_retries, int vis_steps,
+                     QuadratureFunction *velocity_qf,
+                     QuadratureFunction *density_qf,
+                     QuadratureFunction *energy_qf,
+                     ParaViewDataCollection *paraview,
+                     ::LaghosResults *results, bool visualization,
+                     real_t &time, real_t &dt,
+                     const AdjointStepCallback &accepted_step_callback = {});
 
 } // namespace mfem::hydrodynamics

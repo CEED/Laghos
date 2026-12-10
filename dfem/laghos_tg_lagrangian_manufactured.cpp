@@ -549,20 +549,11 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
 
    // Compute the adjoints.
    AdjointState gradient(h1_size, l2_size);
-   if (ode_solver_type == 4)
-   {
-      ComputeRK4Adjoint(
-         H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-         initial_state, hydro, final_time, terminal_gradient,
-         running_gradient, gradient);
-   }
-   else
-   {
-      ComputeRK2AvgAdjoint(
-         H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-         initial_state, hydro, final_time, terminal_gradient,
-         running_gradient, gradient);
-   }
+   auto solver = CreateAdjointODESolver(ode_solver_type);
+   ComputeAdjoint(
+      *solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
+      initial_state, hydro, final_time, terminal_gradient,
+      running_gradient, gradient);
    AdjointState adjoint_fields(h1_size, l2_size);
    ApplyLagrangianInverseMass(H1, true, ir, no_essential_dofs,
                               gradient.x, adjoint_fields.x);

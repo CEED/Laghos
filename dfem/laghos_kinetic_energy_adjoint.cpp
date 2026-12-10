@@ -89,26 +89,19 @@ real_t ZeroCoefficient(const Vector &)
 
 } // namespace
 
-bool RunKineticEnergyAdjoint(
-   ParFiniteElementSpace &H1,
-   ParFiniteElementSpace &L2,
-   const Array<int> &ess_tdofs_v,
-   Coefficient &rho0_coefficient,
-   const ParGridFunction &rho0,
-   const ParGridFunction &material,
-   const BlockVector &initial_state,
-   const IntegrationRule &ir,
-   int ode_solver_type,
-   LagrangianHydroOperator &hydro,
-   real_t final_time,
-   bool save_gradients,
-   bool visualization)
+bool KineticEnergyAdjoint(AdjointODESolver &solver,
+                          ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+                          const Array<int> &ess_tdofs_v,
+                          Coefficient &rho0_coefficient,
+                          const ParGridFunction &rho0,
+                          const ParGridFunction &material,
+                          const BlockVector &initial_state,
+                          const IntegrationRule &ir,
+                          LagrangianHydroOperator &hydro,
+                          real_t final_time, bool save_gradients, bool vis)
 {
    MFEM_VERIFY(H1.GetMesh()->Dimension() == 2,
                "kinetic-energy adjoint currently requires a 2D mesh");
-   MFEM_VERIFY(ode_solver_type == 4 || ode_solver_type == 7,
-               "kinetic-energy adjoint supports only RK4 (4) and "
-               "RK2Avg (7)");
    MFEM_VERIFY(!hydro.taylor_source,
                "the triple-point kinetic-energy adjoint must not use the "
                "Taylor--Green source");
@@ -139,20 +132,9 @@ bool RunKineticEnergyAdjoint(
 
    AdjointState gradient(h1_size, l2_size);
    AdjointState final_state(h1_size, l2_size);
-   if (ode_solver_type == 4)
-   {
-      ComputeRK4Adjoint(
-         H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-         initial_state, hydro, final_time, terminal_gradient,
-         ZeroRunningGradient, gradient, &final_state);
-   }
-   else
-   {
-      ComputeRK2AvgAdjoint(
-         H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-         initial_state, hydro, final_time, terminal_gradient,
-         ZeroRunningGradient, gradient, &final_state);
-   }
+   ComputeAdjoint(solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
+                  initial_state, hydro, final_time, terminal_gradient,
+                  ZeroRunningGradient, gradient, &final_state);
 
    AdjointState gradient_fields(h1_size, l2_size);
    Array<int> no_essential_dofs;
@@ -173,7 +155,6 @@ bool RunKineticEnergyAdjoint(
    gradient_v.SetFromTrueDofs(gradient_fields.v);
    gradient_e.SetFromTrueDofs(gradient_fields.e);
 
-
    // Print the norms.
    VectorFunctionCoefficient zero_vector(H1.GetVDim(),
                                          ZeroVectorCoefficient);
@@ -188,7 +169,7 @@ bool RunKineticEnergyAdjoint(
           << "\nViscous Lagrangian kinetic-energy adjoint\n"
           << "  final time                       = " << final_time << '\n'
           << "  time integrator                  = CFL-adaptive "
-          << (ode_solver_type == 4 ? "RK4" : "RK2Avg") << '\n'
+          << solver.Name() << '\n'
           << "  terminal kinetic energy          = "
           << kinetic_energy << '\n'
           << "  initial position-gradient L2     = " << x_norm << '\n'
@@ -196,7 +177,7 @@ bool RunKineticEnergyAdjoint(
           << "  initial energy-gradient L2       = " << e_norm << '\n';
    }
 
-   if (visualization)
+   if (vis)
    {
       const char vishost[] = "localhost";
       constexpr int visport = 19916;

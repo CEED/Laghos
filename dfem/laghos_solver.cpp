@@ -1065,12 +1065,12 @@ void RK2AvgSolver::Step(Vector &S, double &t, double &dt)
 }
 
 void RK2AvgSolver::Step(Vector &S, double &t, double &dt,
-                        ODESolver::StepData *step_data)
+                        AdjointODESolver::StepData *step_data)
 {
    RK2AvgSolver::StepData *rk2avg_data =
       dynamic_cast<RK2AvgSolver::StepData *>(step_data);
    MFEM_VERIFY(!step_data || rk2avg_data,
-               "RK2AvgSolver requires RK2AvgStepData");
+               "RK2AvgSolver requires RK2AvgSolver::StepData");
    const int h1 = hydro_oper->H1vsize;
 
    S0 = S;
@@ -1112,6 +1112,70 @@ void RK2AvgSolver::Step(Vector &S, double &t, double &dt,
    if (rk2avg_data) { rk2avg_data->next = S; }
    hydro_oper->ResetQuadratureData();
    t += dt;
+}
+
+void AdjointRK4Solver::Init(TimeDependentOperator &tdop)
+{
+   HydroODESolver::Init(tdop);
+   const int state_size = 2*hydro_oper->H1vsize + hydro_oper->L2vsize;
+   y.SetSize(state_size);
+   k.SetSize(state_size);
+   z.SetSize(state_size);
+   y.UseDevice(true);
+   k.UseDevice(true);
+   z.UseDevice(true);
+}
+
+void AdjointRK4Solver::Step(Vector &S, double &t, double &dt)
+{
+   Step(S, t, dt, nullptr);
+}
+
+void AdjointRK4Solver::Step(Vector &S, double &t, double &dt,
+                            AdjointODESolver::StepData *step_data)
+{
+   AdjointRK4Solver::StepData *rk4_data =
+      dynamic_cast<AdjointRK4Solver::StepData *>(step_data);
+   MFEM_VERIFY(!step_data || rk4_data,
+               "AdjointRK4Solver requires AdjointRK4Solver::StepData");
+
+   if (rk4_data)
+   {
+      rk4_data->state = S;
+      rk4_data->time = t;
+      rk4_data->dt = dt;
+   }
+
+   hydro_oper->SetTime(t);
+   hydro_oper->Mult(S, k);
+   add(S, 0.5 * dt, k, y);
+   add(S, dt / 6.0, k, z);
+   if (rk4_data) { rk4_data->stage2 = y; }
+
+   hydro_oper->SetTime(t + 0.5 * dt);
+   hydro_oper->Mult(y, k);
+   add(S, 0.5 * dt, k, y);
+   z.Add(dt / 3.0, k);
+   if (rk4_data) { rk4_data->stage3 = y; }
+
+   hydro_oper->Mult(y, k);
+   add(S, dt, k, y);
+   z.Add(dt / 3.0, k);
+   if (rk4_data) { rk4_data->stage4 = y; }
+
+   hydro_oper->SetTime(t + dt);
+   hydro_oper->Mult(y, k);
+   add(z, dt / 6.0, k, S);
+   if (rk4_data) { rk4_data->next = S; }
+   t += dt;
+}
+
+std::unique_ptr<AdjointODESolver> CreateAdjointODESolver(int ode_solver_type)
+{
+   if (ode_solver_type == 7) { return std::make_unique<RK2AvgSolver>(); }
+   if (ode_solver_type == 4) { return std::make_unique<AdjointRK4Solver>(); }
+   MFEM_ABORT("adjoint integration supports only RK2Avg (7) and RK4 (4)");
+   return nullptr;
 }
 
 } // namespace mfem

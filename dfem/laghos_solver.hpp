@@ -17,7 +17,10 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <vector>
 #include <mfem.hpp>
+#include "laghos_adjoint_types.hpp"
 #include "laghos_assembly.hpp"
 #include "laghos_qf.hpp"
 
@@ -364,13 +367,48 @@ public:
    { MFEM_ABORT("Time stepping is undefined."); }
 };
 
-class RK2AvgSolver : public HydroODESolver
+class AdjointODESolver : public HydroODESolver
 {
 public:
-   struct StepData : public ODESolver::StepData
+   struct StepData
    {
-      Vector state, midpoint, velocity_stage1, velocity_stage2, next;
+      Vector state, next;
       real_t time = 0.0, dt = 0.0;
+      virtual ~StepData() = default;
+   };
+
+   using StepDataPtr = std::unique_ptr<StepData>;
+
+   virtual StepDataPtr NewStepData() const = 0;
+   virtual void Step(Vector &S, double &t, double &dt,
+                     StepData *step_data) = 0;
+   virtual void Replay(hydrodynamics::DifferentiableHydroModel &model,
+                       const hydrodynamics::AdjointState &state,
+                       real_t dt,
+                       hydrodynamics::AdjointState &next) const = 0;
+   virtual void PropagateTangent(const StepData &step,
+                                 hydrodynamics::DifferentiableHydroModel &model,
+                                 const hydrodynamics::AdjointState &direction,
+                                 hydrodynamics::AdjointState &direction_next) const = 0;
+   virtual void Backpropagate(const StepData &step,
+                              hydrodynamics::DifferentiableHydroModel &model,
+                              const hydrodynamics::AdjointObjectiveGradient &running_gradient,
+                              const hydrodynamics::AdjointState &lambda_next,
+                              hydrodynamics::AdjointState &lambda) const = 0;
+   virtual real_t TrajectoryObjective(hydrodynamics::DifferentiableHydroModel &model,
+                                      const hydrodynamics::AdjointState &initial,
+                                      const std::vector<real_t> &step_sizes,
+                                      bool include_running_objective) const = 0;
+   virtual const char *Name() const = 0;
+   virtual int Type() const = 0;
+};
+
+class RK2AvgSolver : public AdjointODESolver
+{
+public:
+   struct StepData : public AdjointODESolver::StepData
+   {
+      Vector midpoint, velocity_stage1, velocity_stage2;
    };
 
 protected:
@@ -381,7 +419,67 @@ public:
    void Init(TimeDependentOperator &tdop) override;
    void Step(Vector &S, double &t, double &dt) override;
    void Step(Vector &S, double &t, double &dt,
-             ODESolver::StepData *step_data) override;
+             AdjointODESolver::StepData *step_data) override;
+   StepDataPtr NewStepData() const override
+   { return std::make_unique<StepData>(); }
+   void Replay(hydrodynamics::DifferentiableHydroModel &model,
+               const hydrodynamics::AdjointState &state, real_t dt,
+               hydrodynamics::AdjointState &next) const override;
+   void PropagateTangent(const AdjointODESolver::StepData &step,
+                         hydrodynamics::DifferentiableHydroModel &model,
+                         const hydrodynamics::AdjointState &direction,
+                         hydrodynamics::AdjointState &direction_next) const override;
+   void Backpropagate(const AdjointODESolver::StepData &step,
+                      hydrodynamics::DifferentiableHydroModel &model,
+                      const hydrodynamics::AdjointObjectiveGradient &running_gradient,
+                      const hydrodynamics::AdjointState &lambda_next,
+                      hydrodynamics::AdjointState &lambda) const override;
+   real_t TrajectoryObjective(hydrodynamics::DifferentiableHydroModel &model,
+                              const hydrodynamics::AdjointState &initial,
+                              const std::vector<real_t> &step_sizes,
+                              bool include_running_objective) const override;
+   const char *Name() const override { return "RK2Avg"; }
+   int Type() const override { return 7; }
 };
+
+class AdjointRK4Solver : public AdjointODESolver
+{
+public:
+   struct StepData : public AdjointODESolver::StepData
+   {
+      Vector stage2, stage3, stage4;
+   };
+
+private:
+   Vector y, k, z;
+
+public:
+   void Init(TimeDependentOperator &tdop) override;
+   void Step(Vector &S, double &t, double &dt) override;
+   void Step(Vector &S, double &t, double &dt,
+             AdjointODESolver::StepData *step_data) override;
+   StepDataPtr NewStepData() const override
+   { return std::make_unique<StepData>(); }
+   void Replay(hydrodynamics::DifferentiableHydroModel &model,
+               const hydrodynamics::AdjointState &state, real_t dt,
+               hydrodynamics::AdjointState &next) const override;
+   void PropagateTangent(const AdjointODESolver::StepData &step,
+                         hydrodynamics::DifferentiableHydroModel &model,
+                         const hydrodynamics::AdjointState &direction,
+                         hydrodynamics::AdjointState &direction_next) const override;
+   void Backpropagate(const AdjointODESolver::StepData &step,
+                      hydrodynamics::DifferentiableHydroModel &model,
+                      const hydrodynamics::AdjointObjectiveGradient &running_gradient,
+                      const hydrodynamics::AdjointState &lambda_next,
+                      hydrodynamics::AdjointState &lambda) const override;
+   real_t TrajectoryObjective(hydrodynamics::DifferentiableHydroModel &model,
+                              const hydrodynamics::AdjointState &initial,
+                              const std::vector<real_t> &step_sizes,
+                              bool include_running_objective) const override;
+   const char *Name() const override { return "RK4"; }
+   int Type() const override { return 4; }
+};
+
+std::unique_ptr<AdjointODESolver> CreateAdjointODESolver(int ode_solver_type);
 
 } // namespace mfem

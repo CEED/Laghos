@@ -546,9 +546,10 @@ int laghos(int argc, char *argv[])
       bool passed;
       if (kinetic_energy_adjoint)
       {
-         passed = hydrodynamics::RunKineticEnergyAdjoint(
-                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
-                     mat_gf, S, ir, ode_solver_type, *hydro, t_final,
+         auto adjoint_solver = CreateAdjointODESolver(ode_solver_type);
+         passed = hydrodynamics::KineticEnergyAdjoint(
+                     *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
+                     rho0_coeff, rho0_gf, mat_gf, S, ir, *hydro, t_final,
                      save_files, visualization);
       }
       else if (tg_weighted_energy_manufactured_adjoint_check)
