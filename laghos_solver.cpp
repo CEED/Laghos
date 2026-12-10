@@ -1319,8 +1319,15 @@ void QKernel(const int NE, const int NQ,
    }
    if (DIM == 3)
    {
-      MFEM_FORALL_3D(e, NE, Q1D, Q1D, Q1D,
+      // Each quadrature point is independent (no shared memory, no
+      // inter-thread communication), so map one thread per (element, qpt)
+      // with a flat launch instead of one Q1D^3 block per element. This keeps
+      // wavefronts full for low orders (Q1D^3 = 8 threads at Q1).
+      MFEM_VERIFY(NQ == Q1D*Q1D*Q1D, "unexpected number of quadrature points");
+      mfem::forall(NE*NQ, [=] MFEM_HOST_DEVICE (int i)
       {
+         const int e = i / NQ;
+         const int q = i - e * NQ;
          double Jinv[DIM2];
          double stress[DIM2];
          double sgrad_v[DIM2];
@@ -1330,23 +1337,13 @@ void QKernel(const int NE, const int NQ,
          double Jpi[DIM2];
          double ph_dir[DIM];
          double stressJiT[DIM2];
-         MFEM_FOREACH_THREAD(qx,x,Q1D)
-         {
-            MFEM_FOREACH_THREAD(qy,y,Q1D)
-            {
-               MFEM_FOREACH_THREAD(qz,z,Q1D)
-               {
-                  QUpdateBody<DIM>(NE, e, NQ, qx + Q1D * (qy + qz * Q1D),
-                                   use_viscosity, use_vorticity, h0, h1order, cfl, infinity,
-                                   Jinv, stress, sgrad_v, eig_val_data, eig_vec_data,
-                                   compr_dir, Jpi, ph_dir, stressJiT,
-                                   d_gamma, d_weights, d_Jacobians, d_rho0DetJ0w,
-                                   d_e_quads, d_grad_v_ext, d_Jac0inv,
-                                   d_dt_est, d_stressJinvT);
-               }
-            }
-         }
-         MFEM_SYNC_THREAD;
+         QUpdateBody<DIM>(NE, e, NQ, q,
+                          use_viscosity, use_vorticity, h0, h1order, cfl, infinity,
+                          Jinv, stress, sgrad_v, eig_val_data, eig_vec_data,
+                          compr_dir, Jpi, ph_dir, stressJiT,
+                          d_gamma, d_weights, d_Jacobians, d_rho0DetJ0w,
+                          d_e_quads, d_grad_v_ext, d_Jac0inv,
+                          d_dt_est, d_stressJinvT);
       });
    }
 }
