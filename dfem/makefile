@@ -115,7 +115,8 @@ LIBS = $(strip $(LAGHOS_LIBS) $(LDFLAGS))
 CATCH_DIR ?= $(MFEM_SOURCE_DIR)/tests/unit
 
 # Assembly and solver, compiled once for laghos_dfem and laghos_tests
-LIB_SOURCE_FILES = laghos_assembly.cpp laghos_solver.cpp laghos_qf_hydro.cpp \
+LIB_SOURCE_FILES = laghos_assembly.cpp laghos_solver.cpp laghos_forward.cpp \
+	laghos_qf_hydro.cpp \
 	laghos_qf_velocity.cpp laghos_qf_energy.cpp laghos_tg_adjoint.cpp \
 	laghos_tg_lagrangian_manufactured.cpp \
 	laghos_tg_weighted_energy_manufactured.cpp \

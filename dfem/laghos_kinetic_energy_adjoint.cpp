@@ -172,6 +172,9 @@ bool RunKineticEnergyAdjoint(
    gradient_x.SetFromTrueDofs(gradient_fields.x);
    gradient_v.SetFromTrueDofs(gradient_fields.v);
    gradient_e.SetFromTrueDofs(gradient_fields.e);
+
+
+   // Print the norms.
    VectorFunctionCoefficient zero_vector(H1.GetVDim(),
                                          ZeroVectorCoefficient);
    FunctionCoefficient zero_scalar(ZeroCoefficient);
@@ -179,7 +182,6 @@ bool RunKineticEnergyAdjoint(
    const real_t v_norm = gradient_v.ComputeL2Error(zero_vector);
    const real_t e_norm = gradient_e.ComputeL2Error(zero_scalar);
    const real_t kinetic_energy = objective.Value(final_state);
-
    if (Mpi::Root())
    {
       out << std::scientific << std::setprecision(16)

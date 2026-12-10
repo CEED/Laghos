@@ -724,6 +724,11 @@ void LagrangianHydroOperator::Residual::Mult(const Vector &k, Vector &R) const
 
    if (hydro.taylor_source)
    {
+      hydro.L2.GetRestrictionMatrix()->Mult(hydro.rho0, rho0_t);
+      hydro.H1.GetRestrictionMatrix()->Mult(hydro.x0, x0_t);
+      hydro.material.ParFESpace()->GetRestrictionMatrix()->Mult(
+         hydro.material, material_t);
+      state.MakeRef(uv, rho0_t, x0_t, ux, material_t, ue);
       hydro.source_vectors.output.MakeRef(e_source_t);
       hydro.taylor_source_mf->Mult(state, hydro.source_vectors.output);
       Re -= e_source_t;

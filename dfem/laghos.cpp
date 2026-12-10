@@ -55,6 +55,7 @@
 
 #include <optional>
 
+#include "laghos_forward.hpp"
 #include "laghos_kinetic_energy_adjoint.hpp"
 #include "laghos_solver.hpp"
 #include "laghos_tg_adjoint.hpp"
@@ -101,7 +102,7 @@ int laghos(int argc, char *argv[])
    bool use_viscosity = false;
    bool visualization = false;
    bool paraview = false;
-   bool save_files = false;
+   bool save_files = true;
    bool fom = false;
    int viscosity_type = 7;
    real_t viscosity_q1 = 0.5;
@@ -611,70 +612,14 @@ int laghos(int argc, char *argv[])
    const real_t energy_init = hydro->InternalEnergy(e_gf) +
                               hydro->KineticEnergy(v_gf);
 
-   socketstream vis_rho, vis_v, vis_e;
-   char vishost[] = "localhost";
-   int  visport   = 19916;
-   if (visualization)
-   {
-      // Make sure all MPI ranks have sent their 'v' solution before initiating
-      // another set of GLVis connections (one from each rank):
-      MPI_Barrier(mesh.GetComm());
-      vis_rho.precision(8);
-      vis_v.precision(8);
-      vis_e.precision(8);
-      int Wx = 0, Wy = 0; // window position
-      const int Ww = 350, Wh = 350; // window size
-      int offx = Ww+10; // window offsets
-      if (problem != 0 && problem != 4)
-      {
-         hydrodynamics::VisualizeField(vis_rho, vishost, visport, rho_gf,
-                                       "Density", Wx, Wy, Ww, Wh);
-      }
-      Wx += offx;
-      hydrodynamics::VisualizeField(vis_v, vishost, visport, v_gf,
-                                    "Velocity", Wx, Wy, Ww, Wh);
-      Wx += offx;
-      hydrodynamics::VisualizeField(vis_e, vishost, visport, e_gf,
-                                    "Specific Internal Energy", Wx, Wy, Ww, Wh);
-   }
-
    if (Mpi::Root())
    {
       out << "energy initial: " << energy_init << "\n";
    }
 
-   // Perform time-integration (looping over the time iterations, ti, with a
-   // time-step dt). The object oper is of type LagrangianHydroOperator that
-   // defines the Mult() method that used by the time integrators.
-   real_t t = 0.0;
-   hydro->ResetTimeStepEstimate();
-   real_t dt = hydro->GetTimeStepEstimate(S);
-
-   if (Mpi::Root())
-   {
-      out << "time step estimate: " << dt << "\n";
-   }
-   if (results) { results->dt_init = dt; }
-
-   real_t t_old;
-   bool last_step = false;
-   BlockVector S_old(S);
-
    std::unique_ptr<QuadratureSpace> qs;
    std::unique_ptr<QuadratureFunction> vqf, rqf, eqf;
    std::unique_ptr<ParaViewDataCollection> dc;
-
-   const auto paraview_save = [&](const int ti, const real_t time)
-   {
-      if (!dc) { return; }
-      hydro->ComputeDensity(rho_gf);
-      vqf->ProjectGridFunction(v_gf);
-      rqf->ProjectGridFunction(rho_gf);
-      eqf->ProjectGridFunction(e_gf);
-      dc->SetCycle(ti);
-      dc->SetTime(time);
-      dc->Save();
-   };
 
    if (paraview)
    {
@@ -695,165 +640,28 @@ int laghos(int argc, char *argv[])
       dc->RegisterQField("density_qf", rqf.get());
       dc->RegisterQField("specific_internal_energy_qf", eqf.get());
 
-      paraview_save(0, 0.0);
+      hydro->ComputeDensity(rho_gf);
+      vqf->ProjectGridFunction(v_gf);
+      rqf->ProjectGridFunction(rho_gf);
+      eqf->ProjectGridFunction(e_gf);
+      dc->SetCycle(0);
+      dc->SetTime(0.0);
+      dc->Save();
    }
 
-   hydrodynamics::HydroTimings::Scope solve_timer(
-      hydro->timing, hydrodynamics::HydroTimings::SOLVE);
-   for (int ti = 1; !last_step; ti++)
+   real_t t, dt;
+   const int forward_status = hydrodynamics::ForwardPropagate(
+                                 S, *ode_solver, *hydro, mesh, x_gf, v_gf,
+                                 e_gf, rho_gf, t_final, ode_solver_type,
+                                 problem, nretry, vis_steps, vqf.get(),
+                                 rqf.get(), eqf.get(), dc.get(), results,
+                                 visualization, t, dt);
+   if (forward_status != 0)
    {
-      if (t + dt >= t_final)
-      {
-         dt = t_final - t;
-         last_step = true;
-      }
-
-      S_old = S;
-      t_old = t;
-      hydro->ResetTimeStepEstimate();
-
-      hydro->ResetNewtonInfo();
-
-      // S is the vector of dofs, t is the current time, and dt is the time step
-      // to advance.
-      ode_solver->Step(S, t, dt);
-
-      // Adaptive time step control.
-      const real_t dt_est = hydro->GetTimeStepEstimate(S);
-
-      if (ode_solver_type > 10) // implicit.
-      {
-         // Repeat a failed Newton step, including Taylor-Green. Other problems
-         // also repeat a converged step that took 4 or more iterations. That
-         // cut is the iteration count, not dt_est.
-         const bool failed = hydro->newton_converged == false;
-         const bool slow = problem != 0 && hydro->newton_max_iter >= 4;
-         if (failed || slow)
-         {
-            dt *= 0.85;
-            t = t_old;
-            S = S_old;
-            hydro->ResetQuadratureData();
-            last_step = false;
-            if (Mpi::Root())
-            {
-               out << "Repeating step " << ti << " with dt: " << dt << "."
-                   << std::endl;
-               if (!hydro->newton_converged)
-               {
-                  out << "Newton did not converge in "
-                      << hydro->newton_max_iter << " iterations.\n";
-               }
-               else
-               {
-                  out << "Newton took " << hydro->newton_max_iter
-                      << " iterations.\n";
-               }
-            }
-
-            if (!hydro->newton_converged)
-            {
-               // Dumping is requested with -dump-jacobians. nretry == 1 used
-               // to set it, and GetGradient then called std::exit(0).
-               if (nretry == 0)
-               {
-                  if (Mpi::Root()) { out << "no retry planned, exit\n"; }
-                  return 1;
-               }
-               nretry--;
-            }
-
-            if (results) { results->repeats++; }
-            ti--; continue;
-         }
-         else if (hydro->newton_max_iter <= 1)
-         {
-            dt *= 1.05;
-            if (Mpi::Root()) { out << "Increasing dt: " << dt << std::endl; }
-         }
-      }
-      else if ((ode_solver_type == 4 || ode_solver_type == 7) && dt_est < dt)
-      {
-         // Repeat (solve again) with a decreased time step - decrease of the
-         // time estimate suggests appearance of oscillations.
-         dt *= 0.85;
-         if (dt < std::numeric_limits<real_t>::epsilon())
-         { MFEM_ABORT("The time step crashed!"); }
-         t = t_old;
-         S = S_old;
-         hydro->ResetQuadratureData();
-         last_step = false;
-         if (Mpi::Root())
-         {
-            out << "Repeating step " << ti << " with dt: " << dt << "."
-                << std::endl;
-         }
-         if (results) { results->repeats++; }
-         ti--; continue;
-      }
-
-      // Record the dt that advanced t. A larger estimate grows the next step.
-      const real_t dt_taken = dt;
-      if (ode_solver_type <= 10 && dt_est > 1.25 * dt_taken) { dt *= 1.02; }
-
-      // Ensure the sub-vectors x_gf, v_gf, and e_gf know the location of the
-      // data in S. This operation simply updates the Memory validity flags of
-      // the sub-vectors to match those of S.
-      x_gf.SyncAliasMemory(S);
-      v_gf.SyncAliasMemory(S);
-      e_gf.SyncAliasMemory(S);
-
-      // Make sure that the mesh corresponds to the new solution state. This is
-      // needed, because some time integrators use different S-type vectors
-      // and the oper object might have redirected the mesh positions to those.
-      mesh.NewNodes(x_gf, false);
-
-      if (paraview && (ti % vis_steps == 0 || last_step))
-      {
-         paraview_save(ti, t);
-      }
-
-      if (results)
-      {
-         results->steps = ti;
-         results->history.push_back({ti, t, dt_taken});
-      }
-
-      if (ti % vis_steps == 0 || last_step)
-      {
-         if (Mpi::Root()) { out << "dt_est: " << dt_est << "\n"; }
-
-         if (Mpi::Root())
-         {
-            out << "step " << std::setw(5) << ti
-                << ",\tt = " << std::setw(5) << t
-                << ",\tdt = " << std::setw(5) << dt_taken;
-            out << std::endl;
-         }
-      }
-
-      if (visualization && (ti % vis_steps == 0 || last_step))
-      {
-         hydro->ComputeDensity(rho_gf);
-         int Wx = 0, Wy = 0; // window position
-         int Ww = 350, Wh = 350; // window size
-         int offx = Ww+10; // window offsets
-         if (problem != 0 && problem != 4)
-         {
-            hydrodynamics::VisualizeField(vis_rho, vishost, visport, rho_gf,
-                                          "Density", Wx, Wy, Ww, Wh);
-         }
-         Wx += offx;
-         hydrodynamics::VisualizeField(vis_v, vishost, visport,
-                                       v_gf, "Velocity", Wx, Wy, Ww, Wh);
-         Wx += offx;
-         hydrodynamics::VisualizeField(vis_e, vishost, visport, e_gf,
-                                       "Specific Internal Energy", Wx, Wy, Ww,Wh);
-         Wx += offx;
-      }
+      delete ode_solver;
+      delete hydro;
+      return forward_status;
    }
-
-   solve_timer.Stop();
 
    const real_t energy_final = hydro->InternalEnergy(e_gf)
                                + hydro->KineticEnergy(v_gf);
