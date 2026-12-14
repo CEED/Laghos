@@ -1320,10 +1320,8 @@ void QKernel(const int NE, const int NQ,
    if (DIM == 3)
    {
       MFEM_VERIFY(NQ == Q1D*Q1D*Q1D, "unexpected number of quadrature points");
-      mfem::forall(NE*NQ, [=] MFEM_HOST_DEVICE (int i)
+      mfem::forall(NQ,NE, [=] MFEM_HOST_DEVICE (int q, int e)
       {
-         const int e = i / NQ;
-         const int q = i - e * NQ;
          double Jinv[DIM2];
          double stress[DIM2];
          double sgrad_v[DIM2];
