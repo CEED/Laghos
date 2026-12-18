@@ -1303,6 +1303,7 @@ void ComputeAdjoint(AdjointODESolver &solver,
    DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
                                   rho0, material, state.x, hydro);
 
+   // Forward propagation - record the trajectory.
    std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
    const AdjointStepCallback record_step =
       [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
@@ -1331,11 +1332,11 @@ void ComputeAdjoint(AdjointODESolver &solver,
           << " / " << *dt_range.second << '\n';
    }
 
+   // Backward propagation.
    const int accepted_steps = static_cast<int>(adaptive.step_sizes.size());
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
    terminal_gradient(adaptive.states.back(), final_time, lambda_next);
    lambda_next.v.SetSubVector(ess_tdofs_v, 0.0);
-
    HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
@@ -1346,18 +1347,19 @@ void ComputeAdjoint(AdjointODESolver &solver,
    Copy(lambda_next, initial_gradient);
 }
 
-bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
-                                    ParFiniteElementSpace &L2,
-                                    const Array<int> &ess_tdofs_v,
-                                    Coefficient &rho0_coefficient,
-                                    const ParGridFunction &rho0,
-                                    const ParGridFunction &material,
-                                    const BlockVector &initial_state,
-                                    LagrangianHydroOperator &hydro,
-                                    real_t final_time, real_t fd_epsilon,
-                                    int checkpoint_interval,
-                                    bool finite_difference_check,
-                                    bool visualization)
+bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
+                              ParFiniteElementSpace &H1,
+                              ParFiniteElementSpace &L2,
+                              const Array<int> &ess_tdofs_v,
+                              Coefficient &rho0_coefficient,
+                              const ParGridFunction &rho0,
+                              const ParGridFunction &material,
+                              const BlockVector &initial_state,
+                              LagrangianHydroOperator &hydro,
+                              real_t final_time, real_t fd_epsilon,
+                              int checkpoint_interval,
+                              bool finite_difference_check,
+                              bool visualization)
 {
    MFEM_VERIFY(H1.GetComm() == MPI_COMM_WORLD,
                "Taylor--Green adjoint check expects MPI_COMM_WORLD");
@@ -1378,7 +1380,6 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
                                   rho0, material, state.x, hydro);
 
-   RK2AvgSolver solver;
    std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
    const AdjointStepCallback record_step =
       [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
@@ -1401,8 +1402,6 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    const std::vector<HydroState> &states = adaptive.states;
 
    BlockVector checkpoint_state(initial_state);
-   RK2AvgSolver checkpoint_solver;
-   checkpoint_solver.Init(hydro);
    StateId checkpoint_step{0};
    real_t checkpoint_time = 0.0;
    real_t checkpoint_dt = adaptive.initial_dt;
@@ -1412,7 +1411,7 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    const std::size_t checkpoint_count =
       1 + (accepted_steps - 1) / checkpoint_interval;
    ODEMemoryBlockCheckpointer checkpoints(
-      checkpoint_state, checkpoint_solver, checkpoint_parameters,
+      checkpoint_state, solver, checkpoint_parameters,
       checkpoint_count);
    if (myid == 0) { out << "\nCheckpoints from the dFEM forward sweep\n"; }
    for (int n = 0, id = 0; n < accepted_steps;
@@ -1489,7 +1488,7 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
       static_cast<std::size_t>(
          std::min(accepted_steps, checkpoint_interval) + 1);
    ODEMemorySnapshotCheckpointer window_store(
-      checkpoint_state, checkpoint_solver, checkpoint_parameters,
+      checkpoint_state, solver, checkpoint_parameters,
       window_capacity);
    ExactCheckpointWindow window(window_store, window_capacity);
    CheckpointController reverse_controller(checkpoints, propagator, &window);
@@ -1688,7 +1687,8 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
       const auto dt_range = std::minmax_element(adaptive.step_sizes.begin(),
                                                 adaptive.step_sizes.end());
       out << std::setprecision(12)
-          << "\nTaylor--Green adaptive RK2Avg adjoint verification\n"
+          << "\nTaylor--Green adaptive " << solver.Name()
+          << " adjoint verification\n"
           << "  final time                      = " << final_time << '\n'
           << "  initial CFL dt                  = " << adaptive.initial_dt << '\n'
           << "  accepted steps                  = " << accepted_steps << '\n'
@@ -1750,180 +1750,6 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
                      initial_energy_gradient,
                      "Gradient of J with respect to initial energy",
                      0, 0, 700, 700);
-   }
-   return passed;
-}
-
-bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
-                                 ParFiniteElementSpace &L2,
-                                 const Array<int> &ess_tdofs_v,
-                                 Coefficient &rho0_coefficient,
-                                 const ParGridFunction &rho0,
-                                 const ParGridFunction &material,
-                                 const BlockVector &initial_state,
-                                 LagrangianHydroOperator &hydro,
-                                 real_t final_time, real_t fd_epsilon,
-                                 bool finite_difference_check)
-{
-   MFEM_VERIFY(H1.GetComm() == MPI_COMM_WORLD,
-               "Taylor--Green RK4 adjoint check expects MPI_COMM_WORLD");
-   MFEM_VERIFY(H1.GetMesh()->Dimension() == 2,
-               "Taylor--Green RK4 adjoint check requires a 2D mesh");
-   MFEM_VERIFY(final_time > 0.0 && fd_epsilon > 0.0,
-               "final time and finite-difference epsilon must be positive");
-
-   MPI_Comm comm = H1.GetComm();
-   int myid = 0;
-   MPI_Comm_rank(comm, &myid);
-   HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
-   ExtractTrueState(H1, L2, initial_state, state);
-   DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
-                                  rho0, material, state.x, hydro);
-
-   AdjointRK4Solver solver;
-   std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
-   const AdjointStepCallback record_step =
-      [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
-   {
-      recorded_steps.push_back(std::move(step_data));
-   };
-   HydroState production_final(H1.GetTrueVSize(), L2.GetTrueVSize());
-   AdaptiveTrajectory adaptive = ProductionAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, solver, final_time,
-      production_final, record_step);
-   LoadRecordedTrajectory(H1, L2, recorded_steps, adaptive);
-   HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Add(adaptive.states.back(), -1.0, production_final,
-       trajectory_difference);
-   const real_t trajectory_relative_error =
-      Norml2(trajectory_difference, comm) /
-      std::max(Norml2(production_final, comm), real_t(1.0));
-   const int accepted_steps =
-      static_cast<int>(adaptive.step_sizes.size());
-
-   HydroState initial_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-   HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
-   initial_direction.x.Randomize(3001);
-   initial_direction.v.Randomize(3002);
-   initial_direction.e.Randomize(3003);
-   initial_direction.v.SetSubVector(ess_tdofs_v, 0.0);
-   lambda_next.x.Randomize(4001);
-   lambda_next.v.Randomize(4002);
-   lambda_next.e.Randomize(4003);
-   lambda_next.v.SetSubVector(ess_tdofs_v, 0.0);
-   const real_t direction_norm = Norml2(initial_direction, comm);
-   initial_direction.x /= direction_norm;
-   initial_direction.v /= direction_norm;
-   initial_direction.e /= direction_norm;
-
-   // Forward.
-   HydroState direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-   HydroState direction_next(H1.GetTrueVSize(), L2.GetTrueVSize());
-   Copy(initial_direction, direction);
-   for (int n = 0; n < accepted_steps; n++)
-   {
-      solver.PropagateTangent(*recorded_steps[n], model, direction,
-                              direction_next);
-      Copy(direction_next, direction);
-   }
-   const real_t jvp_dot = Dot(lambda_next, direction, comm);
-
-   // Backward (for the transpose test).
-   HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-   const AdjointObjectiveGradient no_running_gradient;
-   for (int n = accepted_steps - 1; n >= 0; n--)
-   {
-      solver.Backpropagate(*recorded_steps[n], model, no_running_gradient,
-                           lambda_next, lambda);
-      Copy(lambda, lambda_next);
-   }
-   const real_t vjp_dot = Dot(lambda_next, initial_direction, comm);
-
-   const real_t transpose_scale =
-      std::max({std::abs(jvp_dot), std::abs(vjp_dot), real_t(1.0)});
-   const real_t transpose_relative_error =
-      std::abs(jvp_dot - vjp_dot) / transpose_scale;
-
-   // Backward (for the objective-gradient test).
-   HydroState lambda_final(H1.GetTrueVSize(), L2.GetTrueVSize());
-   model.ObjectiveGradient(adaptive.states.back(), lambda_final);
-   Copy(lambda_final, lambda_next);
-   const AdjointObjectiveGradient running_gradient =
-      [&model](const AdjointState &stage, real_t, AdjointState &gradient)
-   {
-      model.ObjectiveGradient(stage, gradient);
-   };
-   for (int n = accepted_steps - 1; n >= 0; n--)
-   {
-      solver.Backpropagate(*recorded_steps[n], model, running_gradient,
-                           lambda_next, lambda);
-      Copy(lambda, lambda_next);
-   }
-   const real_t directional_adjoint =
-      Dot(lambda_next, initial_direction, comm);
-   const real_t objective_value =
-      solver.TrajectoryObjective(model, state, adaptive.step_sizes, true);
-
-   real_t directional_fd = 0.0;
-   real_t directional_relative_error = 0.0;
-   if (finite_difference_check)
-   {
-      HydroState plus(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState minus(H1.GetTrueVSize(), L2.GetTrueVSize());
-      Add(state, fd_epsilon, initial_direction, plus);
-      Add(state, -fd_epsilon, initial_direction, minus);
-      directional_fd =
-         (solver.TrajectoryObjective(model, plus, adaptive.step_sizes,
-                                     true) -
-          solver.TrajectoryObjective(model, minus, adaptive.step_sizes,
-                                     true)) /
-         (2.0 * fd_epsilon);
-      const real_t directional_scale =
-         std::max({std::abs(directional_fd), std::abs(directional_adjoint),
-                   real_t(1.0)});
-      directional_relative_error =
-         std::abs(directional_fd - directional_adjoint) / directional_scale;
-   }
-
-   bool passed = trajectory_relative_error < 1e-8 &&
-                 transpose_relative_error < 1e-10;
-   if (finite_difference_check)
-   {
-      passed = passed && directional_relative_error < 5e-7;
-   }
-   if (myid == 0)
-   {
-      const auto dt_range = std::minmax_element(adaptive.step_sizes.begin(),
-                                                adaptive.step_sizes.end());
-      out << std::setprecision(12)
-          << "\nTaylor--Green adaptive RK4 adjoint verification\n"
-          << "  final time                      = " << final_time << '\n'
-          << "  initial CFL dt                  = " << adaptive.initial_dt << '\n'
-          << "  accepted steps                  = " << accepted_steps << '\n'
-          << "  accepted dt range               = " << *dt_range.first
-          << " / " << *dt_range.second << '\n'
-          << "  repeated attempts               = " << adaptive.repetitions << '\n'
-          << "  production/recorded-state error = "
-          << trajectory_relative_error << '\n'
-          << "  objective J                     = " << objective_value << '\n'
-          << "  trajectory JVP dot              = " << jvp_dot << '\n'
-          << "  trajectory lambda dot           = " << vjp_dot << '\n'
-          << "  trajectory JVP/lambda error     = "
-          << transpose_relative_error << '\n'
-          << "  directional adjoint derivative  = "
-          << directional_adjoint << '\n';
-      if (finite_difference_check)
-      {
-         out << "  directional finite difference   = " << directional_fd << '\n'
-             << "  directional relative error      = "
-             << directional_relative_error << '\n';
-      }
-      else
-      {
-         out << "  finite-difference check          = disabled\n";
-      }
-      out << "  result                          = "
-          << (passed ? "PASS" : "FAIL") << "\n\n";
    }
    return passed;
 }

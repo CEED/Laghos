@@ -6,6 +6,8 @@
 
 #include <mfem.hpp>
 
+namespace mfem { class AdjointODESolver; }
+
 namespace mfem::hydrodynamics
 {
 
@@ -16,6 +18,7 @@ class LagrangianHydroOperator;
 /// that the exact Taylor--Green primal solution is unchanged while the exact
 /// dynamic position, velocity, and energy adjoints are all nonzero.
 bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
+   AdjointODESolver &solver,
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &essential_velocity_tdofs,
@@ -25,7 +28,6 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
    const BlockVector &initial_state,
    const IntegrationRule &ir,
    int qfunction_backend,
-   int ode_solver_type,
    LagrangianHydroOperator &hydro,
    real_t final_time);
 

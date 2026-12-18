@@ -503,6 +503,7 @@ real_t ExactInitialLagrangianEnergyAdjoint(const Vector &a)
 }
 
 bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
+   AdjointODESolver &solver,
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &ess_tdofs_v,
@@ -512,14 +513,11 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    const BlockVector &initial_state,
    const IntegrationRule &ir,
    int qfunction_backend,
-   int ode_solver_type,
    LagrangianHydroOperator &hydro,
    real_t final_time)
 {
    MFEM_VERIFY(final_time > 0.0,
                "manufactured-adjoint final time must be positive");
-   MFEM_VERIFY(ode_solver_type == 4 || ode_solver_type == 7,
-               "manufactured adjoint supports only RK4 (4) and RK2Avg (7)");
    const int h1_size = H1.GetTrueVSize();
    const int l2_size = L2.GetTrueVSize();
 
@@ -549,17 +547,8 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
 
    // Compute the adjoints.
    AdjointState gradient(h1_size, l2_size);
-   std::unique_ptr<AdjointODESolver> solver;
-   if (ode_solver_type == 4)
-   {
-      solver = std::make_unique<AdjointRK4Solver>();
-   }
-   else
-   {
-      solver = std::make_unique<RK2AvgSolver>();
-   }
    ComputeAdjoint(
-      *solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
+      solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
       initial_state, hydro, final_time, terminal_gradient,
       running_gradient, gradient);
    AdjointState adjoint_fields(h1_size, l2_size);
@@ -595,7 +584,7 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
           << "  H1 true dofs                     = " << global_h1_size << '\n'
           << "  L2 true dofs                     = " << global_l2_size << '\n'
           << "  time integrator                  = CFL-adaptive "
-          << (ode_solver_type == 4 ? "RK4" : "RK2Avg") << '\n'
+          << solver.Name() << '\n'
           << "  final time                       = " << final_time << '\n'
           << "  initial coordinate-adjoint error = " << x_error << '\n'
           << "  initial velocity-adjoint error   = " << v_error << '\n'

@@ -6,6 +6,8 @@
 
 #include <mfem.hpp>
 
+namespace mfem { class AdjointODESolver; }
+
 namespace mfem::hydrodynamics
 {
 
@@ -14,6 +16,7 @@ class LagrangianHydroOperator;
 /// Run a CFL-adaptive RK2Avg or RK4 Taylor--Green manufactured-adjoint
 /// convergence sample with an exact adjoint and objective.
 bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
+   AdjointODESolver &solver,
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &essential_velocity_tdofs,
@@ -23,7 +26,6 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    const BlockVector &initial_state,
    const IntegrationRule &ir,
    int qfunction_backend,
-   int ode_solver_type,
    LagrangianHydroOperator &hydro,
    real_t final_time);
 

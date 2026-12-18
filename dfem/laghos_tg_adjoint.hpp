@@ -33,34 +33,21 @@ void ComputeAdjoint(AdjointODESolver &solver,
                     AdjointState &initial_gradient,
                     AdjointState *final_state = nullptr);
 
-/// Verify the discrete adjoint of CFL-adaptive RK2Avg Taylor--Green
-/// integration, holding the accepted time-step schedule fixed during
-/// differentiation. This check requires no viscosity.
-bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
-                                    ParFiniteElementSpace &L2,
-                                    const Array<int> &essential_velocity_tdofs,
-                                    Coefficient &rho0_coefficient,
-                                    const ParGridFunction &rho0,
-                                    const ParGridFunction &material,
-                                    const BlockVector &initial_state,
-                                    LagrangianHydroOperator &hydro,
-                                    real_t final_time, real_t fd_epsilon,
-                                    int checkpoint_interval,
-                                    bool finite_difference_check,
-                                    bool visualization);
-
-/// Verify the discrete adjoint of CFL-adaptive classical RK4 Taylor--Green
-/// integration, holding the accepted time-step schedule fixed during
-/// differentiation. This check requires no viscosity.
-bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
-                                 ParFiniteElementSpace &L2,
-                                 const Array<int> &essential_velocity_tdofs,
-                                 Coefficient &rho0_coefficient,
-                                 const ParGridFunction &rho0,
-                                 const ParGridFunction &material,
-                                 const BlockVector &initial_state,
-                                 LagrangianHydroOperator &hydro,
-                                 real_t final_time, real_t fd_epsilon,
-                                 bool finite_difference_check);
+/// Verify a CFL-adaptive Taylor--Green discrete adjoint using the accepted
+/// time-step schedule for differentiation. Supports RK2Avg and RK4 without
+/// viscosity and uses terminal kinetic energy as the objective.
+bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
+                              ParFiniteElementSpace &H1,
+                              ParFiniteElementSpace &L2,
+                              const Array<int> &essential_velocity_tdofs,
+                              Coefficient &rho0_coefficient,
+                              const ParGridFunction &rho0,
+                              const ParGridFunction &material,
+                              const BlockVector &initial_state,
+                              LagrangianHydroOperator &hydro,
+                              real_t final_time, real_t fd_epsilon,
+                              int checkpoint_interval,
+                              bool finite_difference_check,
+                              bool visualization);
 
 } // namespace mfem::hydrodynamics

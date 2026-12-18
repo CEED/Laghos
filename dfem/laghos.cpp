@@ -544,19 +544,19 @@ int laghos(int argc, char *argv[])
        tg_weighted_energy_manufactured_adjoint_check || kinetic_energy_adjoint)
    {
       bool passed;
+      std::unique_ptr<AdjointODESolver> adjoint_solver;
+      if (ode_solver_type == 4)
+      {
+         adjoint_solver = std::make_unique<AdjointRK4Solver>();
+      }
+      else if (ode_solver_type == 7)
+      {
+         adjoint_solver = std::make_unique<RK2AvgSolver>();
+      }
+      else { MFEM_ABORT("adjoint ODESolver not implemented."); }
+
       if (kinetic_energy_adjoint)
       {
-         std::unique_ptr<AdjointODESolver> adjoint_solver;
-         if (ode_solver_type == 4)
-         {
-            adjoint_solver = std::make_unique<AdjointRK4Solver>();
-         }
-         else if (ode_solver_type == 2)
-         {
-            adjoint_solver = std::make_unique<RK2AvgSolver>();
-         }
-         else { MFEM_ABORT("adjoint ODESolver not implemented."); }
-
          passed = hydrodynamics::KineticEnergyAdjoint(
                      *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
                      rho0_coeff, rho0_gf, mat_gf, S, ir, *hydro, t_final,
@@ -566,31 +566,24 @@ int laghos(int argc, char *argv[])
       {
          passed = hydrodynamics::
                   VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
-                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
+                     *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
+                     rho0_coeff, rho0_gf,
                      mat_gf, S, ir, hydro_options.qfunction_backend,
-                     ode_solver_type, *hydro, t_final);
+                     *hydro, t_final);
       }
       else if (tg_lagrangian_manufactured_adjoint_check)
       {
          passed =
             hydrodynamics::VerifyTaylorGreenLagrangianManufacturedAdjoint(
-               H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf, mat_gf,
-               S, ir, hydro_options.qfunction_backend, ode_solver_type,
+               *adjoint_solver, H1FESpace, L2FESpace, ess_tdof, rho0_coeff,
+               rho0_gf, mat_gf, S, ir, hydro_options.qfunction_backend,
                *hydro, t_final);
-      }
-      else if (ode_solver_type == 4)
-      {
-         passed = hydrodynamics::VerifyTaylorGreenRK4Adjoint(
-                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
-                     mat_gf, S, *hydro, t_final,
-                     tg_adjoint_fd_epsilon,
-                     tg_adjoint_fd_check);
       }
       else
       {
-         passed = hydrodynamics::VerifyTaylorGreenRK2AvgAdjoint(
-                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
-                     mat_gf, S, *hydro, t_final,
+         passed = hydrodynamics::VerifyTaylorGreenAdjoint(
+                     *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
+                     rho0_coeff, rho0_gf, mat_gf, S, *hydro, t_final,
                      tg_adjoint_fd_epsilon,
                      tg_checkpoint_interval, tg_adjoint_fd_check,
                      visualization);

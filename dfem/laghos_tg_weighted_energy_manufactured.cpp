@@ -313,6 +313,7 @@ public:
 };
 
 bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
+   AdjointODESolver &solver,
    ParFiniteElementSpace &H1,
    ParFiniteElementSpace &L2,
    const Array<int> &ess_tdofs_v,
@@ -322,15 +323,11 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
    const BlockVector &initial_state,
    const IntegrationRule &ir,
    int qfunction_backend,
-   int ode_solver_type,
    LagrangianHydroOperator &hydro,
    real_t final_time)
 {
    MFEM_VERIFY(final_time > 0.0,
                "weighted-energy manufactured-adjoint final time must be positive");
-   MFEM_VERIFY(ode_solver_type == 4 || ode_solver_type == 7,
-               "weighted-energy manufactured adjoint supports only "
-               "RK4 (4) and RK2Avg (7)");
    const int h1_size = H1.GetTrueVSize();
    const int l2_size = L2.GetTrueVSize();
 
@@ -356,16 +353,7 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
                                         qfunction_backend));
    AdjointState gradient(h1_size, l2_size);
    AdjointState final_state(h1_size, l2_size);
-   std::unique_ptr<AdjointODESolver> solver;
-   if (ode_solver_type == 4)
-   {
-      solver = std::make_unique<AdjointRK4Solver>();
-   }
-   else
-   {
-      solver = std::make_unique<RK2AvgSolver>();
-   }
-   ComputeAdjoint(*solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
+   ComputeAdjoint(solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
                   initial_state, hydro, final_time, terminal_gradient,
                   SetZeroGradient, gradient, &final_state);
 
@@ -398,6 +386,9 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
       std::sqrt(x_error*x_error + v_error*v_error + e_error*e_error);
    const real_t objective_value = objective.Value(final_state);
    constexpr real_t exact_objective = 111.0 / 64.0;
+   const long long global_elements = H1.GetMesh()->GetGlobalNE();
+   const HYPRE_BigInt global_h1_size = H1.GlobalTrueVSize();
+   const HYPRE_BigInt global_l2_size = L2.GlobalTrueVSize();
 
    if (Mpi::Root())
    {
@@ -405,13 +396,13 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
           << "\nTaylor--Green endpoint-only weighted-energy "
           << "manufactured-adjoint sample\n"
           << "  elements                         = "
-          << H1.GetMesh()->GetGlobalNE() << '\n'
+          << global_elements << '\n'
           << "  H1 true dofs                     = "
-          << H1.GlobalTrueVSize() << '\n'
+          << global_h1_size << '\n'
           << "  L2 true dofs                     = "
-          << L2.GlobalTrueVSize() << '\n'
+          << global_l2_size << '\n'
           << "  time integrator                  = CFL-adaptive "
-          << (ode_solver_type == 4 ? "RK4" : "RK2Avg") << '\n'
+          << solver.Name() << '\n'
           << "  final time                       = " << final_time << '\n'
           << "  endpoint objective               = " << objective_value << '\n'
           << "  exact endpoint objective         = " << exact_objective << '\n'
