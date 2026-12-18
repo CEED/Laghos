@@ -17,15 +17,29 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <mfem.hpp>
-#include "laghos_adjoint_types.hpp"
 #include "laghos_assembly.hpp"
 #include "laghos_qf.hpp"
 
 namespace mfem::hydrodynamics
 {
+
+/// True-dof representation of the Lagrangian state or one of its covectors.
+struct AdjointState
+{
+   Vector x, v, e;
+
+   AdjointState() = default;
+   AdjointState(int h1_size, int l2_size): x(h1_size), v(h1_size), e(l2_size) {}
+};
+
+using AdjointObjectiveGradient =
+   std::function<void(const AdjointState &, real_t, AdjointState &)>;
+
+class DifferentiableHydroModel;
 
 // Visualize the given parallel grid function, using a GLVis server on the
 // specified host and port. Set the visualization window title, and optionally,
@@ -479,7 +493,5 @@ public:
    const char *Name() const override { return "RK4"; }
    int Type() const override { return 4; }
 };
-
-std::unique_ptr<AdjointODESolver> CreateAdjointODESolver(int ode_solver_type);
 
 } // namespace mfem

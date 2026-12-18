@@ -1170,12 +1170,4 @@ void AdjointRK4Solver::Step(Vector &S, double &t, double &dt,
    t += dt;
 }
 
-std::unique_ptr<AdjointODESolver> CreateAdjointODESolver(int ode_solver_type)
-{
-   if (ode_solver_type == 7) { return std::make_unique<RK2AvgSolver>(); }
-   if (ode_solver_type == 4) { return std::make_unique<AdjointRK4Solver>(); }
-   MFEM_ABORT("adjoint integration supports only RK2Avg (7) and RK4 (4)");
-   return nullptr;
-}
-
 } // namespace mfem

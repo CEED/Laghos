@@ -1378,7 +1378,7 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
                                   rho0, material, state.x, hydro);
 
-   std::unique_ptr<AdjointODESolver> solver = CreateAdjointODESolver(7);
+   RK2AvgSolver solver;
    std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
    const AdjointStepCallback record_step =
       [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
@@ -1387,7 +1387,7 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    };
    HydroState production_final(H1.GetTrueVSize(), L2.GetTrueVSize());
    AdaptiveTrajectory adaptive = ProductionAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, *solver, final_time,
+      H1, L2, initial_state, hydro, solver, final_time,
       production_final, record_step);
    LoadRecordedTrajectory(H1, L2, recorded_steps, adaptive);
    HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1430,7 +1430,7 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
       }
    }
    DifferentiableStatePropagator propagator(
-      checkpoints, H1, L2, model, *solver,
+      checkpoints, H1, L2, model, solver,
       adaptive.times, adaptive.step_sizes);
 
    HydroState initial_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1455,15 +1455,15 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    const AdjointObjectiveGradient no_running_gradient;
    for (int n = 0; n < accepted_steps; n++)
    {
-      solver->PropagateTangent(*recorded_steps[n], model, direction,
-                               direction_next);
+      solver.PropagateTangent(*recorded_steps[n], model, direction,
+                              direction_next);
       Copy(direction_next, direction);
    }
    const real_t jvp_dot = Dot(lambda_next, direction, comm);
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
-      solver->Backpropagate(*recorded_steps[n], model, no_running_gradient,
-                            lambda_next, lambda);
+      solver.Backpropagate(*recorded_steps[n], model, no_running_gradient,
+                           lambda_next, lambda);
       Copy(lambda, lambda_next);
    }
    const real_t vjp_dot = Dot(lambda_next, initial_direction, comm);
@@ -1480,8 +1480,8 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
    Copy(lambda_final, lambda_next);
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
-      solver->Backpropagate(*recorded_steps[n], model, no_running_gradient,
-                            lambda_next, lambda_0);
+      solver.Backpropagate(*recorded_steps[n], model, no_running_gradient,
+                           lambda_next, lambda_0);
       Copy(lambda_0, lambda_next);
    }
 
@@ -1541,10 +1541,10 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
          std::max(Norml2(states[n], comm), real_t(1.0)));
 
       BlockVector replay_local(checkpoint_state);
-      AdjointODESolver::StepDataPtr replay_step = solver->NewStepData();
+      AdjointODESolver::StepDataPtr replay_step = solver.NewStepData();
       real_t replay_time = adaptive.times[n];
       real_t replay_dt = adaptive.step_sizes[n];
-      solver->Step(replay_local, replay_time, replay_dt, replay_step.get());
+      solver.Step(replay_local, replay_time, replay_dt, replay_step.get());
       HydroState replay_next(H1.GetTrueVSize(), L2.GetTrueVSize());
       ExtractTrueState(H1, L2, replay_local, replay_next);
       HydroState replay_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1554,8 +1554,8 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
          Norml2(replay_difference, comm) /
          std::max(Norml2(states[n + 1], comm), real_t(1.0)));
 
-      solver->Backpropagate(*replay_step, model, no_running_gradient,
-                            lambda_next, checkpoint_lambda);
+      solver.Backpropagate(*replay_step, model, no_running_gradient,
+                           lambda_next, checkpoint_lambda);
       Copy(checkpoint_lambda, lambda_next);
    }
 
@@ -1584,10 +1584,10 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
       Add(state, fd_epsilon, initial_direction, plus);
       Add(state, -fd_epsilon, initial_direction, minus);
       directional_fd =
-         (solver->TrajectoryObjective(model, plus, adaptive.step_sizes,
-                                      false) -
-          solver->TrajectoryObjective(model, minus, adaptive.step_sizes,
-                                      false)) /
+         (solver.TrajectoryObjective(model, plus, adaptive.step_sizes,
+                                     false) -
+          solver.TrajectoryObjective(model, minus, adaptive.step_sizes,
+                                     false)) /
          (2.0 * fd_epsilon);
       const real_t directional_scale =
          std::max({std::abs(directional_fd), std::abs(directional_adjoint),
@@ -1653,10 +1653,10 @@ bool VerifyTaylorGreenRK2AvgAdjoint(ParFiniteElementSpace &H1,
                   (state_minus.*member)[i] -= fd_epsilon;
                }
                const real_t derivative =
-                  (solver->TrajectoryObjective(model, state_plus,
-                                               adaptive.step_sizes, false) -
-                   solver->TrajectoryObjective(model, state_minus,
-                                               adaptive.step_sizes, false)) /
+                  (solver.TrajectoryObjective(model, state_plus,
+                                              adaptive.step_sizes, false) -
+                   solver.TrajectoryObjective(model, state_minus,
+                                              adaptive.step_sizes, false)) /
                   (2.0 * fd_epsilon);
                if (myid == owner) { gradient_block[i] = derivative; }
             }
@@ -1780,7 +1780,7 @@ bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
    DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
                                   rho0, material, state.x, hydro);
 
-   std::unique_ptr<AdjointODESolver> solver = CreateAdjointODESolver(4);
+   AdjointRK4Solver solver;
    std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
    const AdjointStepCallback record_step =
       [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
@@ -1789,7 +1789,7 @@ bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
    };
    HydroState production_final(H1.GetTrueVSize(), L2.GetTrueVSize());
    AdaptiveTrajectory adaptive = ProductionAdaptiveTrajectory(
-      H1, L2, initial_state, hydro, *solver, final_time,
+      H1, L2, initial_state, hydro, solver, final_time,
       production_final, record_step);
    LoadRecordedTrajectory(H1, L2, recorded_steps, adaptive);
    HydroState trajectory_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1822,8 +1822,8 @@ bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
    Copy(initial_direction, direction);
    for (int n = 0; n < accepted_steps; n++)
    {
-      solver->PropagateTangent(*recorded_steps[n], model, direction,
-                               direction_next);
+      solver.PropagateTangent(*recorded_steps[n], model, direction,
+                              direction_next);
       Copy(direction_next, direction);
    }
    const real_t jvp_dot = Dot(lambda_next, direction, comm);
@@ -1833,8 +1833,8 @@ bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
    const AdjointObjectiveGradient no_running_gradient;
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
-      solver->Backpropagate(*recorded_steps[n], model, no_running_gradient,
-                            lambda_next, lambda);
+      solver.Backpropagate(*recorded_steps[n], model, no_running_gradient,
+                           lambda_next, lambda);
       Copy(lambda, lambda_next);
    }
    const real_t vjp_dot = Dot(lambda_next, initial_direction, comm);
@@ -1855,14 +1855,14 @@ bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
    };
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
-      solver->Backpropagate(*recorded_steps[n], model, running_gradient,
-                            lambda_next, lambda);
+      solver.Backpropagate(*recorded_steps[n], model, running_gradient,
+                           lambda_next, lambda);
       Copy(lambda, lambda_next);
    }
    const real_t directional_adjoint =
       Dot(lambda_next, initial_direction, comm);
    const real_t objective_value =
-      solver->TrajectoryObjective(model, state, adaptive.step_sizes, true);
+      solver.TrajectoryObjective(model, state, adaptive.step_sizes, true);
 
    real_t directional_fd = 0.0;
    real_t directional_relative_error = 0.0;
@@ -1873,10 +1873,10 @@ bool VerifyTaylorGreenRK4Adjoint(ParFiniteElementSpace &H1,
       Add(state, fd_epsilon, initial_direction, plus);
       Add(state, -fd_epsilon, initial_direction, minus);
       directional_fd =
-         (solver->TrajectoryObjective(model, plus, adaptive.step_sizes,
-                                      true) -
-          solver->TrajectoryObjective(model, minus, adaptive.step_sizes,
-                                      true)) /
+         (solver.TrajectoryObjective(model, plus, adaptive.step_sizes,
+                                     true) -
+          solver.TrajectoryObjective(model, minus, adaptive.step_sizes,
+                                     true)) /
          (2.0 * fd_epsilon);
       const real_t directional_scale =
          std::max({std::abs(directional_fd), std::abs(directional_adjoint),

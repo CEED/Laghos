@@ -356,11 +356,18 @@ bool VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
                                         qfunction_backend));
    AdjointState gradient(h1_size, l2_size);
    AdjointState final_state(h1_size, l2_size);
-   auto solver = CreateAdjointODESolver(ode_solver_type);
-   ComputeAdjoint(
-      *solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-      initial_state, hydro, final_time, terminal_gradient,
-      SetZeroGradient, gradient, &final_state);
+   std::unique_ptr<AdjointODESolver> solver;
+   if (ode_solver_type == 4)
+   {
+      solver = std::make_unique<AdjointRK4Solver>();
+   }
+   else
+   {
+      solver = std::make_unique<RK2AvgSolver>();
+   }
+   ComputeAdjoint(*solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
+                  initial_state, hydro, final_time, terminal_gradient,
+                  SetZeroGradient, gradient, &final_state);
 
    AdjointState adjoint_fields(h1_size, l2_size);
    Array<int> no_essential_dofs;

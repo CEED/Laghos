@@ -4,12 +4,7 @@
 
 #pragma once
 
-#include "laghos_adjoint_types.hpp"
-
-namespace mfem
-{
-class AdjointODESolver;
-}
+#include "laghos_solver.hpp"
 
 namespace mfem::hydrodynamics
 {

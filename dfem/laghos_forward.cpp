@@ -104,8 +104,8 @@ int ForwardPropagate(BlockVector &state, ODESolver &ode_solver,
       if (ode_solver_type > 10)
       {
          const bool failed = !hydro.newton_converged;
-         const bool slow = problem != 0 && hydro.newton_max_iter >= 4;
-         if (failed || slow)
+         const bool many_iter = problem != 0 && hydro.newton_max_iter >= 4;
+         if (failed || many_iter)
          {
             dt *= 0.85;
             time = old_time;
