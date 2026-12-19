@@ -2,10 +2,9 @@
 // the Lawrence Livermore National Laboratory. LLNL-CODE-734707. All Rights
 // reserved. See files LICENSE and NOTICE for details.
 
-#include "laghos_tg_manufactured.hpp"
+#include "laghos_adjoint.hpp"
 
 #include "laghos_qf.hpp"
-#include "laghos_solver.hpp"
 #include "laghos_tg_adjoint.hpp"
 
 #include <cmath>
@@ -733,6 +732,57 @@ public:
    }
 };
 
+class KineticEnergyObjective
+{
+private:
+   MPI_Comm comm;
+   Vector rho0, initial_coordinates, output_ones, values;
+   DifferentiableOperator &objective;
+
+   MultiVector Inputs(const AdjointState &state)
+   {
+      return MultiVector{state.v, rho0, initial_coordinates};
+   }
+
+public:
+   KineticEnergyObjective(ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+                          const ParGridFunction &rho0_gf,
+                          const Vector &initial_x,
+                          LagrangianHydroOperator &hydro) :
+      comm(H1.GetComm()), rho0(L2.GetTrueVSize()),
+      initial_coordinates(initial_x), output_ones(L2.GetTrueVSize()),
+      values(L2.GetTrueVSize()), objective(*hydro.kinetic_energy_mf)
+   {
+      rho0_gf.GetTrueDofs(rho0);
+      output_ones = 1.0;
+      objective.SetMultLevel(DifferentiableOperator::TVECTOR);
+   }
+
+   void Gradient(const AdjointState &state, AdjointState &gradient)
+   {
+      gradient.x = 0.0;
+      gradient.v = 0.0;
+      gradient.e = 0.0;
+      MultiVector inputs = Inputs(state);
+      MultiVector output_lambda{output_ones};
+      MultiVector gradient_output{gradient.v};
+      objective.GetDerivative(VELOCITY, inputs)->MultTranspose(
+         output_lambda, gradient_output);
+   }
+
+   real_t Value(const AdjointState &state)
+   {
+      MultiVector inputs = Inputs(state);
+      MultiVector output{values};
+      objective.Mult(inputs, output);
+      const real_t local_value = values.Sum();
+      real_t global_value = 0.0;
+      MPI_Allreduce(&local_value, &global_value, 1,
+                    MPITypeMap<real_t>::mpi_type, MPI_SUM, comm);
+      return global_value;
+   }
+};
+
 void SetZeroGradient(const AdjointState &,
                      real_t, AdjointState &gradient)
 {
@@ -782,6 +832,17 @@ real_t ExactWeightedEnergyEnergyAdjoint(const Vector &a)
    return ExactWeight(a);
 }
 
+void ZeroVectorCoefficient(const Vector &x, Vector &value)
+{
+   value.SetSize(x.Size());
+   value = 0.0;
+}
+
+real_t ZeroCoefficient(const Vector &)
+{
+   return 0.0;
+}
+
 class SourceOverride
 {
 private:
@@ -799,17 +860,19 @@ public:
    ~SourceOverride() { hydro.taylor_source_mf = original; }
 };
 
-bool VerifyTaylorGreenManufacturedAdjoint(
-   AdjointODESolver &solver, bool weighted_energy,
-   ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
-   const Array<int> &ess_tdofs_v,
-   Coefficient &rho0_coefficient, const ParGridFunction &rho0,
-   ParGridFunction &material, const BlockVector &initial_state,
-   const IntegrationRule &ir, int qfunction_backend,
-   LagrangianHydroOperator &hydro, real_t final_time)
+bool RunAdjoint(AdjointODESolver &solver, const bool kinetic_energy,
+                const bool weighted_energy, ParFiniteElementSpace &H1,
+                ParFiniteElementSpace &L2,
+                const Array<int> &essential_velocity_tdofs,
+                Coefficient &rho0_coefficient, const ParGridFunction &rho0,
+                ParGridFunction &material, const BlockVector &initial_state,
+                const IntegrationRule &ir, const int qfunction_backend,
+                LagrangianHydroOperator &hydro, const real_t final_time,
+                const bool save_gradients, const bool visualization)
 {
-   MFEM_VERIFY(final_time > 0.0,
-               "manufactured-adjoint final time must be positive");
+   MFEM_VERIFY(!kinetic_energy || !hydro.taylor_source,
+               "the triple-point kinetic-energy adjoint must not use the "
+               "Taylor--Green source");
    const int h1_size = H1.GetTrueVSize();
    const int l2_size = L2.GetTrueVSize();
 
@@ -824,7 +887,13 @@ bool VerifyTaylorGreenManufacturedAdjoint(
 
    std::unique_ptr<TaylorGreenLagrangianObjective> lagrangian_objective;
    std::unique_ptr<TaylorGreenWeightedEnergyObjective> weighted_objective;
-   if (weighted_energy)
+   std::unique_ptr<KineticEnergyObjective> kinetic_objective;
+   if (kinetic_energy)
+   {
+      kinetic_objective = std::make_unique<KineticEnergyObjective>(
+                             H1, L2, rho0, initial_x, hydro);
+   }
+   else if (weighted_energy)
    {
       weighted_objective = std::make_unique<TaylorGreenWeightedEnergyObjective>(
                               H1, L2, rho0, initial_x, ir, qfunction_backend);
@@ -838,41 +907,58 @@ bool VerifyTaylorGreenManufacturedAdjoint(
    const auto terminal_gradient =
       [&](const AdjointState &state, real_t time, AdjointState &gradient)
    {
-      if (weighted_energy) { weighted_objective->Gradient(state, gradient); }
+      if (kinetic_energy) { kinetic_objective->Gradient(state, gradient); }
+      else if (weighted_energy)
+      {
+         weighted_objective->Gradient(state, gradient);
+      }
       else { lagrangian_objective->TerminalGradient(state, time, gradient); }
    };
    const auto running_gradient =
       [&](const AdjointState &state, real_t time, AdjointState &gradient)
    {
-      if (weighted_energy) { SetZeroGradient(state, time, gradient); }
+      if (kinetic_energy || weighted_energy)
+      {
+         SetZeroGradient(state, time, gradient);
+      }
       else { lagrangian_objective->RunningGradient(state, time, gradient); }
    };
-   SourceOverride source_override(
-      hydro, weighted_energy ?
-      CreateWeightedEnergySource(H1, L2, material, ir, qfunction_backend) :
-      hydro.taylor_source_mf);
+   std::shared_ptr<DifferentiableOperator> source = hydro.taylor_source_mf;
+   if (weighted_energy)
+   {
+      source = CreateWeightedEnergySource(H1, L2, material, ir,
+                                          qfunction_backend);
+   }
+   SourceOverride source_override(hydro, source);
 
    AdjointState gradient(h1_size, l2_size), final_state(h1_size, l2_size);
-   ComputeAdjoint(solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0,
-                  material, initial_state, hydro, final_time,
+   ComputeAdjoint(solver, H1, L2, essential_velocity_tdofs,
+                  rho0_coefficient, rho0, material, initial_state,
+                  hydro, final_time,
                   terminal_gradient, running_gradient, gradient, &final_state);
 
    AdjointState adjoint_fields(h1_size, l2_size);
    Array<int> no_essential_dofs;
+   const bool constrain_position = kinetic_energy || weighted_energy;
+   const Array<int> &position_essential_tdofs =
+      constrain_position ? essential_velocity_tdofs : no_essential_dofs;
    Vector position_gradient(gradient.x);
-   if (weighted_energy)
+   if (constrain_position)
    {
-      position_gradient.SetSubVector(ess_tdofs_v, 0.0);
+      position_gradient.SetSubVector(essential_velocity_tdofs, 0.0);
    }
-   ApplyLagrangianInverseMass(H1, true, ir,
-                              weighted_energy ? ess_tdofs_v : no_essential_dofs,
+   ApplyLagrangianInverseMass(H1, true, ir, position_essential_tdofs,
                               position_gradient, adjoint_fields.x);
-   if (weighted_energy)
+   if (constrain_position)
    {
-      adjoint_fields.x.SetSubVector(ess_tdofs_v, 0.0);
+      adjoint_fields.x.SetSubVector(essential_velocity_tdofs, 0.0);
    }
-   ApplyLagrangianInverseMass(H1, true, ir, ess_tdofs_v,
+   ApplyLagrangianInverseMass(H1, true, ir, essential_velocity_tdofs,
                               gradient.v, adjoint_fields.v);
+   if (kinetic_energy)
+   {
+      adjoint_fields.v.SetSubVector(essential_velocity_tdofs, 0.0);
+   }
    ApplyLagrangianInverseMass(L2, false, ir, no_essential_dofs,
                               gradient.e, adjoint_fields.e);
 
@@ -880,6 +966,80 @@ bool VerifyTaylorGreenManufacturedAdjoint(
    lambda_x_gf.SetFromTrueDofs(adjoint_fields.x);
    lambda_v_gf.SetFromTrueDofs(adjoint_fields.v);
    lambda_e_gf.SetFromTrueDofs(adjoint_fields.e);
+
+   if (kinetic_energy)
+   {
+      VectorFunctionCoefficient zero_vector(H1.GetVDim(),
+                                            ZeroVectorCoefficient);
+      FunctionCoefficient zero_scalar(ZeroCoefficient);
+      const real_t x_norm = lambda_x_gf.ComputeL2Error(zero_vector);
+      const real_t v_norm = lambda_v_gf.ComputeL2Error(zero_vector);
+      const real_t e_norm = lambda_e_gf.ComputeL2Error(zero_scalar);
+      const real_t kinetic_value = kinetic_objective->Value(final_state);
+      if (Mpi::Root())
+      {
+         out << std::scientific << std::setprecision(16)
+             << "\nViscous Lagrangian kinetic-energy adjoint\n"
+             << "  final time                       = " << final_time << '\n'
+             << "  time integrator                  = CFL-adaptive "
+             << solver.Name() << '\n'
+             << "  terminal kinetic energy          = "
+             << kinetic_value << '\n'
+             << "  initial position-gradient L2     = " << x_norm << '\n'
+             << "  initial velocity-gradient L2     = " << v_norm << '\n'
+             << "  initial energy-gradient L2       = " << e_norm << '\n';
+      }
+
+      if (visualization)
+      {
+         const char vishost[] = "localhost";
+         constexpr int visport = 19916;
+         constexpr int window_size = 500;
+
+         // Show the final density on the deformed mesh.
+         ParGridFunction final_coordinates(&H1), final_density(&L2);
+         final_coordinates.SetFromTrueDofs(final_state.x);
+         H1.GetParMesh()->NewNodes(final_coordinates, false);
+         hydro.ComputeDensity(final_density);
+         socketstream final_socket;
+         VisualizeField(final_socket, vishost, visport, final_density,
+                        "Final density", 0, 0, window_size, window_size);
+
+         // Initial gradients belong on the initial mesh.
+         hydro.UpdateMesh(initial_state);
+         hydro.ResetQuadratureData();
+         socketstream gradient_socket;
+         VisualizeField(gradient_socket, vishost, visport, lambda_e_gf,
+                        "Gradient of final kinetic energy with respect to "
+                        "initial energy",
+                        window_size + 10, 0, window_size, window_size);
+
+         socketstream position_gradient_socket;
+         VisualizeField(position_gradient_socket, vishost, visport,
+                        lambda_x_gf,
+                        "Gradient of final kinetic energy with respect to "
+                        "initial position",
+                        2 * (window_size + 10), 0, window_size, window_size,
+                        true);
+      }
+
+      if (save_gradients)
+      {
+         H1.GetParMesh()->SaveAsOne("triple-point-adjoint.mesh");
+         lambda_x_gf.SaveAsOne("triple-point-initial-gradient-x.gf");
+         lambda_v_gf.SaveAsOne("triple-point-initial-gradient-v.gf");
+         lambda_e_gf.SaveAsOne("triple-point-initial-gradient-e.gf");
+         if (Mpi::Root())
+         {
+            out << "  saved initial-gradient fields    = "
+                << "triple-point-initial-gradient-{x,v,e}.gf\n";
+         }
+      }
+
+      return std::isfinite(kinetic_value) && std::isfinite(x_norm) &&
+             std::isfinite(v_norm) && std::isfinite(e_norm);
+   }
+
    VectorFunctionCoefficient exact_x(
       2, weighted_energy ? ExactWeightedEnergyPositionAdjoint :
          ExactInitialLagrangianVectorAdjoint);

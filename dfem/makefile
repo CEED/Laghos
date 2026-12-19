@@ -118,8 +118,7 @@ CATCH_DIR ?= $(MFEM_SOURCE_DIR)/tests/unit
 LIB_SOURCE_FILES = laghos_assembly.cpp laghos_solver.cpp laghos_forward.cpp \
 	laghos_qf_hydro.cpp \
 	laghos_qf_velocity.cpp laghos_qf_energy.cpp laghos_tg_adjoint.cpp \
-	laghos_tg_manufactured.cpp \
-	laghos_kinetic_energy_adjoint.cpp
+	laghos_adjoint.cpp
 LIB_OBJECT_FILES = $(LIB_SOURCE_FILES:.cpp=.o)
 SOURCE_FILES = $(sort $(wildcard *.cpp))
 HEADER_FILES = $(sort $(wildcard *.hpp))

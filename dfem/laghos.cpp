@@ -56,10 +56,9 @@
 #include <optional>
 
 #include "laghos_forward.hpp"
-#include "laghos_kinetic_energy_adjoint.hpp"
+#include "laghos_adjoint.hpp"
 #include "laghos_solver.hpp"
 #include "laghos_tg_adjoint.hpp"
-#include "laghos_tg_manufactured.hpp"
 #include "laghos_tests.hpp"
 
 using namespace mfem;
@@ -493,22 +492,16 @@ int main(int argc, char *argv[])
       }
       else { MFEM_ABORT("adjoint ODESolver not implemented."); }
 
-      if (kinetic_energy_adjoint)
+      if (kinetic_energy_adjoint ||
+          tg_lagrangian_manufactured_adjoint_check ||
+          tg_weighted_energy_manufactured_adjoint_check)
       {
-         passed = hydrodynamics::KineticEnergyAdjoint(
-                     *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
-                     rho0_coeff, rho0_gf, mat_gf, S, ir, *hydro, t_final,
-                     save_files, visualization);
-      }
-      else if (tg_lagrangian_manufactured_adjoint_check ||
-               tg_weighted_energy_manufactured_adjoint_check)
-      {
-         passed = hydrodynamics::VerifyTaylorGreenManufacturedAdjoint(
-                     *adjoint_solver,
+         passed = hydrodynamics::RunAdjoint(
+                     *adjoint_solver, kinetic_energy_adjoint,
                      tg_weighted_energy_manufactured_adjoint_check,
                      H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
                      mat_gf, S, ir, hydro_options.qfunction_backend,
-                     *hydro, t_final);
+                     *hydro, t_final, save_files, visualization);
       }
       else
       {
