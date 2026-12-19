@@ -1,7 +1,9 @@
 # Assembly and solver, compiled once for laghos_dfem and laghos_tests
 add_library(laghos_dfem_lib OBJECT laghos_assembly.cpp laghos_solver.cpp
+            laghos_forward.cpp
             laghos_qf_hydro.cpp laghos_qf_velocity.cpp laghos_qf_energy.cpp
-            laghos_tg_adjoint.cpp laghos_tg_lagrangian_manufactured.cpp)
+            laghos_tg_adjoint.cpp laghos_tg_manufactured.cpp
+            laghos_kinetic_energy_adjoint.cpp)
 
 # Device kernels are emitted only from CUDA or HIP translation units.
 if (MFEM_USE_CUDA OR MFEM_USE_HIP)
@@ -16,9 +18,9 @@ if (MFEM_USE_CUDA OR MFEM_USE_HIP)
     set(_dfem_lang HIP)
   endif()
   set_source_files_properties(
-    laghos_assembly.cpp laghos_solver.cpp laghos_qf_hydro.cpp
+    laghos_assembly.cpp laghos_solver.cpp laghos_forward.cpp laghos_qf_hydro.cpp
     laghos_qf_velocity.cpp laghos_qf_energy.cpp laghos_tg_adjoint.cpp
-    laghos_tg_lagrangian_manufactured.cpp laghos.cpp
+    laghos_tg_manufactured.cpp laghos_kinetic_energy_adjoint.cpp laghos.cpp
     PROPERTIES LANGUAGE ${_dfem_lang})
 endif()
 
@@ -52,9 +54,9 @@ if (NOT CATCH_INCLUDE_DIR)
 endif()
 message(STATUS "Catch2 for laghos_tests: ${CATCH_INCLUDE_DIR}/catch.hpp")
 
-# laghos.cpp again, without the executable's main, called by the tests
+# Build the same driver as laghos() for the in-process tests.
 add_library(laghos_tests_lib OBJECT laghos.cpp)
-target_compile_definitions(laghos_tests_lib PRIVATE LAGHOS_NO_MAIN)
+target_compile_definitions(laghos_tests_lib PRIVATE LAGHOS_TESTS main=laghos)
 target_link_libraries(laghos_tests_lib PUBLIC laghos_dfem_lib)
 
 add_executable(laghos_tests laghos_tests.cpp)

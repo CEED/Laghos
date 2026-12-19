@@ -118,8 +118,7 @@ CATCH_DIR ?= $(MFEM_SOURCE_DIR)/tests/unit
 LIB_SOURCE_FILES = laghos_assembly.cpp laghos_solver.cpp laghos_forward.cpp \
 	laghos_qf_hydro.cpp \
 	laghos_qf_velocity.cpp laghos_qf_energy.cpp laghos_tg_adjoint.cpp \
-	laghos_tg_lagrangian_manufactured.cpp \
-	laghos_tg_weighted_energy_manufactured.cpp \
+	laghos_tg_manufactured.cpp \
 	laghos_kinetic_energy_adjoint.cpp
 LIB_OBJECT_FILES = $(LIB_SOURCE_FILES:.cpp=.o)
 SOURCE_FILES = $(sort $(wildcard *.cpp))
@@ -140,9 +139,9 @@ all: laghos_dfem laghos_tests
 laghos_dfem: laghos.o $(LIB_OBJECT_FILES) $(CONFIG_MK) $(MFEM_LIB_FILE)
 	$(MFEM_CXX) $(MFEM_LINK_FLAGS) -o $@ laghos.o $(LIB_OBJECT_FILES) $(LIBS)
 
-# laghos.cpp again, without the executable's main, called by the tests
+# Build the same driver as laghos() for the in-process tests.
 laghos_main.o: laghos.cpp
-	$(CCC) -DLAGHOS_NO_MAIN -c laghos.cpp -o $@
+	$(CCC) -DLAGHOS_TESTS -Dmain=laghos -c laghos.cpp -o $@
 
 laghos_tests.o: laghos_tests.cpp
 	$(CCC) -isystem $(CATCH_DIR) -c laghos_tests.cpp

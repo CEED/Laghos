@@ -44,7 +44,7 @@ struct LaghosResults
 // Results of the next run when not null
 inline LaghosResults *laghos_results = nullptr;
 
-// laghos.cpp main, built as laghos() for laghos_tests
+// laghos.cpp main, renamed to laghos() when building laghos_tests.
 int laghos(int argc, char *argv[]);
 
 namespace report

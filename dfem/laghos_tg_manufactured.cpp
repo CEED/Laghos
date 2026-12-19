@@ -2,7 +2,7 @@
 // the Lawrence Livermore National Laboratory. LLNL-CODE-734707. All Rights
 // reserved. See files LICENSE and NOTICE for details.
 
-#include "laghos_tg_lagrangian_manufactured.hpp"
+#include "laghos_tg_manufactured.hpp"
 
 #include "laghos_qf.hpp"
 #include "laghos_solver.hpp"
@@ -502,19 +502,311 @@ real_t ExactInitialLagrangianEnergyAdjoint(const Vector &a)
           std::pow(std::sin(M_PI * a(1)), 6);
 }
 
-bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
-   AdjointODESolver &solver,
-   ParFiniteElementSpace &H1,
-   ParFiniteElementSpace &L2,
+constexpr int WEIGHTED_ENERGY_VALUE = 24;
+constexpr real_t WEIGHT_AMPLITUDE = 0.25;
+constexpr real_t GAMMA = 5.0 / 3.0;
+
+template <int DIM>
+struct TaylorGreenWeightedEnergySourceQFunction
+{
+   static_assert(DIM == 2,
+                 "the weighted-energy Taylor--Green source is two-dimensional");
+   using dvec = vecd_t<DIM, dscalar_t>;
+   using vec = vecd_t<DIM>;
+   using dmat = matd_t<DIM, dscalar_t>;
+   using mat = matd_t<DIM>;
+
+   MFEM_HOST_DEVICE inline
+   void operator()(const dvec &velocity, const real_t &rho0,
+                   const mat &J0, const dvec &x, const dmat &J,
+                   const real_t &, const dscalar_t &energy,
+                   const real_t &quadrature_weight,
+                   dscalar_t &source) const
+   {
+      using std::cos;
+      using std::sin;
+      const dscalar_t c1 = cos(2.0 * M_PI * x(0));
+      const dscalar_t c2 = cos(2.0 * M_PI * x(1));
+      const dscalar_t weight = 1.0 + WEIGHT_AMPLITUDE * c1 * c2;
+      dvec weight_gradient;
+      weight_gradient(0) = -2.0 * M_PI * WEIGHT_AMPLITUDE *
+                           sin(2.0 * M_PI * x(0)) * c2;
+      weight_gradient(1) = -2.0 * M_PI * WEIGHT_AMPLITUDE * c1 *
+                           sin(2.0 * M_PI * x(1));
+
+      const dscalar_t density = rho0 * det(J0) / det(J);
+      const dscalar_t total_specific_energy =
+         energy + 0.5 * (velocity * velocity);
+      const dscalar_t pressure = (GAMMA - 1.0) * density * energy;
+      const dscalar_t flux_scale = density * total_specific_energy + pressure;
+      const dvec energy_flux = flux_scale * velocity;
+
+      dvec exact_velocity;
+      exact_velocity(0) = sin(M_PI * x(0)) * cos(M_PI * x(1));
+      exact_velocity(1) = -cos(M_PI * x(0)) * sin(M_PI * x(1));
+      const dscalar_t exact_pressure = 1.0 + 0.25 * (c1 + c2);
+      const dscalar_t exact_energy = exact_pressure / (GAMMA - 1.0);
+      const dscalar_t exact_total_specific_energy =
+         exact_energy + 0.5 * (exact_velocity * exact_velocity);
+      const dvec exact_energy_flux =
+         (exact_total_specific_energy + exact_pressure) * exact_velocity;
+
+      const dscalar_t taylor_green_source = 3.0 / 8.0 * M_PI *
+         (cos(3.0 * M_PI * x(0)) * cos(M_PI * x(1)) -
+          cos(M_PI * x(0)) * cos(3.0 * M_PI * x(1)));
+      const dscalar_t correction =
+         weight_gradient * (energy_flux - exact_energy_flux) / weight;
+      source = (taylor_green_source - correction) * det(J) *
+               quadrature_weight;
+   }
+};
+
+template <int DIM>
+struct TaylorGreenWeightedEnergyObjectiveQFunction
+{
+   static_assert(DIM == 2,
+                 "the weighted-energy Taylor--Green objective is two-dimensional");
+   using dvec = vecd_t<DIM, dscalar_t>;
+   using mat = matd_t<DIM>;
+
+   MFEM_HOST_DEVICE inline
+   void operator()(const dvec &x, const dvec &velocity,
+                   const dscalar_t &energy, const real_t &rho0,
+                   const mat &J0, const real_t &quadrature_weight,
+                   dscalar_t &value) const
+   {
+      using std::cos;
+      const dscalar_t weight =
+         1.0 + WEIGHT_AMPLITUDE *
+         cos(2.0 * M_PI * x(0)) * cos(2.0 * M_PI * x(1));
+      value = rho0 * weight *
+              (energy + 0.5 * (velocity * velocity)) *
+              det(J0) * quadrature_weight;
+   }
+};
+
+std::shared_ptr<DifferentiableOperator> CreateWeightedEnergySource(
+   ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+   ParGridFunction &material, const IntegrationRule &ir,
+   int qfunction_backend)
+{
+   ParMesh &mesh = *H1.GetParMesh();
+   Array<int> attributes(mesh.attributes.Max());
+   attributes = 1;
+   auto create = [&](auto backend)
+   {
+      using backend_t = decltype(backend);
+      auto source = std::make_shared<DifferentiableOperator>(
+                       QDataInputs(H1, L2, material),
+                       std::vector{FieldDescriptor{INTERNAL_ENERGY, &L2}},
+                       mesh);
+      future::tuple inputs =
+      {
+         Value<VELOCITY>{}, Value<DENSITY0>{},
+         Gradient<COORDINATES0>{}, Value<COORDINATES>{},
+         Gradient<COORDINATES>{}, Value<MATERIAL>{},
+         Value<INTERNAL_ENERGY>{}, Weight{}
+      };
+      future::tuple outputs = {Value<INTERNAL_ENERGY>{}};
+      auto derivatives = std::integer_sequence<size_t, COORDINATES, VELOCITY,
+           INTERNAL_ENERGY> {};
+      TaylorGreenWeightedEnergySourceQFunction<2> qf;
+      source->AddDomainIntegrator<
+      backend_t, future::DerivativeKernels::Action |
+      future::DerivativeKernels::ApplyTranspose>(
+         qf, inputs, outputs, ir, attributes, derivatives);
+      return source;
+   };
+   MFEM_VERIFY(qfunction_backend == LOCAL_QF ||
+               qfunction_backend == GLOBAL_QF,
+               "unknown Q-function backend");
+   return qfunction_backend == GLOBAL_QF ?
+          create(future::GlobalQFBackend{}) :
+          create(future::LocalQFBackend{});
+}
+
+std::shared_ptr<DifferentiableOperator> CreateWeightedEnergyObjective(
+   ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+   const IntegrationRule &ir, int qfunction_backend)
+{
+   ParMesh &mesh = *H1.GetParMesh();
+   Array<int> attributes(mesh.attributes.Max());
+   attributes = 1;
+   auto create = [&](auto backend)
+   {
+      using backend_t = decltype(backend);
+      std::vector inputs
+      {
+         FieldDescriptor{COORDINATES, &H1},
+         FieldDescriptor{VELOCITY, &H1},
+         FieldDescriptor{INTERNAL_ENERGY, &L2},
+         FieldDescriptor{DENSITY0, &L2},
+         FieldDescriptor{COORDINATES0, &H1}
+      };
+      std::vector outputs
+      {
+         FieldDescriptor{WEIGHTED_ENERGY_VALUE, &L2}
+      };
+      auto objective = std::make_shared<DifferentiableOperator>(
+                          inputs, outputs, mesh);
+      future::tuple kernel_inputs =
+      {
+         Value<COORDINATES>{}, Value<VELOCITY>{},
+         Value<INTERNAL_ENERGY>{}, Value<DENSITY0>{},
+         Gradient<COORDINATES0>{}, Weight{}
+      };
+      future::tuple kernel_outputs = {Value<WEIGHTED_ENERGY_VALUE>{}};
+      auto derivatives = std::integer_sequence<size_t, COORDINATES, VELOCITY,
+           INTERNAL_ENERGY> {};
+      TaylorGreenWeightedEnergyObjectiveQFunction<2> qf;
+      objective->AddDomainIntegrator<
+      backend_t, future::DerivativeKernels::ApplyTranspose>(
+         qf, kernel_inputs, kernel_outputs, ir, attributes, derivatives);
+      return objective;
+   };
+   MFEM_VERIFY(qfunction_backend == LOCAL_QF ||
+               qfunction_backend == GLOBAL_QF,
+               "unknown Q-function backend");
+   return qfunction_backend == GLOBAL_QF ?
+          create(future::GlobalQFBackend{}) :
+          create(future::LocalQFBackend{});
+}
+
+class TaylorGreenWeightedEnergyObjective
+{
+private:
+   MPI_Comm comm;
+   Vector rho0, initial_coordinates, output_ones, values;
+   std::shared_ptr<DifferentiableOperator> objective;
+
+   MultiVector Inputs(const AdjointState &state)
+   {
+      return MultiVector{state.x, state.v, state.e, rho0,
+                         initial_coordinates};
+   }
+
+public:
+   TaylorGreenWeightedEnergyObjective(
+      ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
+      const ParGridFunction &rho0_gf, const Vector &initial_x,
+      const IntegrationRule &ir, int qfunction_backend) :
+      comm(H1.GetComm()), rho0(L2.GetTrueVSize()),
+      initial_coordinates(initial_x),
+      output_ones(L2.GetTrueVSize()), values(L2.GetTrueVSize()),
+      objective(CreateWeightedEnergyObjective(H1, L2, ir,
+                                               qfunction_backend))
+   {
+      rho0_gf.GetTrueDofs(rho0);
+      output_ones = 1.0;
+   }
+
+   void Gradient(const AdjointState &state, AdjointState &gradient)
+   {
+      gradient.x = 0.0;
+      gradient.v = 0.0;
+      gradient.e = 0.0;
+      MultiVector inputs = Inputs(state);
+      MultiVector output_lambda{output_ones};
+      for (auto field :
+           {
+              std::pair{COORDINATES, &AdjointState::x},
+              std::pair{VELOCITY, &AdjointState::v},
+              std::pair{INTERNAL_ENERGY, &AdjointState::e}
+           })
+      {
+         MultiVector output{gradient.*field.second};
+         objective->GetDerivative(field.first, inputs)->MultTranspose(
+            output_lambda, output);
+      }
+   }
+
+   real_t Value(const AdjointState &state)
+   {
+      MultiVector inputs = Inputs(state);
+      MultiVector output{values};
+      objective->Mult(inputs, output);
+      const real_t local_value = values.Sum();
+      real_t global_value = 0.0;
+      MPI_Allreduce(&local_value, &global_value, 1,
+                    MPITypeMap<real_t>::mpi_type, MPI_SUM, comm);
+      return global_value;
+   }
+};
+
+void SetZeroGradient(const AdjointState &,
+                     real_t, AdjointState &gradient)
+{
+   gradient.x = 0.0;
+   gradient.v = 0.0;
+   gradient.e = 0.0;
+}
+
+real_t ExactTotalSpecificEnergy(const Vector &a)
+{
+   const real_t c1 = std::cos(2.0 * M_PI * a(0));
+   const real_t c2 = std::cos(2.0 * M_PI * a(1));
+   return 7.0 / 4.0 + 3.0 / 8.0 * (c1 + c2) - 0.25 * c1 * c2;
+}
+
+real_t ExactWeight(const Vector &a)
+{
+   return 1.0 + WEIGHT_AMPLITUDE *
+          std::cos(2.0 * M_PI * a(0)) *
+          std::cos(2.0 * M_PI * a(1));
+}
+
+void ExactWeightedEnergyPositionAdjoint(const Vector &a, Vector &lambda)
+{
+   const real_t total_energy = ExactTotalSpecificEnergy(a);
+   lambda.SetSize(2);
+   lambda(0) = -2.0 * M_PI * WEIGHT_AMPLITUDE * total_energy *
+               std::sin(2.0 * M_PI * a(0)) *
+               std::cos(2.0 * M_PI * a(1));
+   lambda(1) = -2.0 * M_PI * WEIGHT_AMPLITUDE * total_energy *
+               std::cos(2.0 * M_PI * a(0)) *
+               std::sin(2.0 * M_PI * a(1));
+}
+
+void ExactWeightedEnergyVelocityAdjoint(const Vector &a, Vector &lambda)
+{
+   const real_t weight = ExactWeight(a);
+   lambda.SetSize(2);
+   lambda(0) = weight * std::sin(M_PI * a(0)) *
+               std::cos(M_PI * a(1));
+   lambda(1) = -weight * std::cos(M_PI * a(0)) *
+               std::sin(M_PI * a(1));
+}
+
+real_t ExactWeightedEnergyEnergyAdjoint(const Vector &a)
+{
+   return ExactWeight(a);
+}
+
+class SourceOverride
+{
+private:
+   LagrangianHydroOperator &hydro;
+   std::shared_ptr<DifferentiableOperator> original;
+
+public:
+   SourceOverride(LagrangianHydroOperator &hydro_,
+                  std::shared_ptr<DifferentiableOperator> replacement) :
+      hydro(hydro_), original(hydro_.taylor_source_mf)
+   {
+      hydro.taylor_source_mf = std::move(replacement);
+   }
+
+   ~SourceOverride() { hydro.taylor_source_mf = original; }
+};
+
+bool VerifyTaylorGreenManufacturedAdjoint(
+   AdjointODESolver &solver, bool weighted_energy,
+   ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
    const Array<int> &ess_tdofs_v,
-   Coefficient &rho0_coefficient,
-   const ParGridFunction &rho0,
-   ParGridFunction &material,
-   const BlockVector &initial_state,
-   const IntegrationRule &ir,
-   int qfunction_backend,
-   LagrangianHydroOperator &hydro,
-   real_t final_time)
+   Coefficient &rho0_coefficient, const ParGridFunction &rho0,
+   ParGridFunction &material, const BlockVector &initial_state,
+   const IntegrationRule &ir, int qfunction_backend,
+   LagrangianHydroOperator &hydro, real_t final_time)
 {
    MFEM_VERIFY(final_time > 0.0,
                "manufactured-adjoint final time must be positive");
@@ -530,48 +822,81 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
       x.GetTrueDofs(initial_x);
    }
 
-   // Define the objective and its gradient calculation.
-   TaylorGreenLagrangianObjective objective(
-      H1, L2, initial_x, ir, qfunction_backend, final_time);
-   const auto terminal_gradient =
-      [&](const AdjointState &state, real_t time, AdjointState &result)
+   std::unique_ptr<TaylorGreenLagrangianObjective> lagrangian_objective;
+   std::unique_ptr<TaylorGreenWeightedEnergyObjective> weighted_objective;
+   if (weighted_energy)
    {
-      objective.TerminalGradient(state, time, result);
+      weighted_objective = std::make_unique<TaylorGreenWeightedEnergyObjective>(
+                              H1, L2, rho0, initial_x, ir, qfunction_backend);
+   }
+   else
+   {
+      lagrangian_objective = std::make_unique<TaylorGreenLagrangianObjective>(
+                                H1, L2, initial_x, ir, qfunction_backend,
+                                final_time);
+   }
+   const auto terminal_gradient =
+      [&](const AdjointState &state, real_t time, AdjointState &gradient)
+   {
+      if (weighted_energy) { weighted_objective->Gradient(state, gradient); }
+      else { lagrangian_objective->TerminalGradient(state, time, gradient); }
    };
    const auto running_gradient =
-      [&](const AdjointState &state, real_t time, AdjointState &result)
+      [&](const AdjointState &state, real_t time, AdjointState &gradient)
    {
-      objective.RunningGradient(state, time, result);
+      if (weighted_energy) { SetZeroGradient(state, time, gradient); }
+      else { lagrangian_objective->RunningGradient(state, time, gradient); }
    };
-   Array<int> no_essential_dofs;
+   SourceOverride source_override(
+      hydro, weighted_energy ?
+      CreateWeightedEnergySource(H1, L2, material, ir, qfunction_backend) :
+      hydro.taylor_source_mf);
 
-   // Compute the adjoints.
-   AdjointState gradient(h1_size, l2_size);
-   ComputeAdjoint(
-      solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0, material,
-      initial_state, hydro, final_time, terminal_gradient,
-      running_gradient, gradient);
+   AdjointState gradient(h1_size, l2_size), final_state(h1_size, l2_size);
+   ComputeAdjoint(solver, H1, L2, ess_tdofs_v, rho0_coefficient, rho0,
+                  material, initial_state, hydro, final_time,
+                  terminal_gradient, running_gradient, gradient, &final_state);
+
    AdjointState adjoint_fields(h1_size, l2_size);
-   ApplyLagrangianInverseMass(H1, true, ir, no_essential_dofs,
-                              gradient.x, adjoint_fields.x);
+   Array<int> no_essential_dofs;
+   Vector position_gradient(gradient.x);
+   if (weighted_energy)
+   {
+      position_gradient.SetSubVector(ess_tdofs_v, 0.0);
+   }
+   ApplyLagrangianInverseMass(H1, true, ir,
+                              weighted_energy ? ess_tdofs_v : no_essential_dofs,
+                              position_gradient, adjoint_fields.x);
+   if (weighted_energy)
+   {
+      adjoint_fields.x.SetSubVector(ess_tdofs_v, 0.0);
+   }
    ApplyLagrangianInverseMass(H1, true, ir, ess_tdofs_v,
                               gradient.v, adjoint_fields.v);
    ApplyLagrangianInverseMass(L2, false, ir, no_essential_dofs,
                               gradient.e, adjoint_fields.e);
 
-   // Print errors wrt the exact adjoints.
    ParGridFunction lambda_x_gf(&H1), lambda_v_gf(&H1), lambda_e_gf(&L2);
    lambda_x_gf.SetFromTrueDofs(adjoint_fields.x);
    lambda_v_gf.SetFromTrueDofs(adjoint_fields.v);
    lambda_e_gf.SetFromTrueDofs(adjoint_fields.e);
-   VectorFunctionCoefficient exact_x(2, ExactInitialLagrangianVectorAdjoint);
-   VectorFunctionCoefficient exact_v(2, ExactInitialLagrangianVectorAdjoint);
-   FunctionCoefficient exact_e(ExactInitialLagrangianEnergyAdjoint);
+   VectorFunctionCoefficient exact_x(
+      2, weighted_energy ? ExactWeightedEnergyPositionAdjoint :
+         ExactInitialLagrangianVectorAdjoint);
+   VectorFunctionCoefficient exact_v(
+      2, weighted_energy ? ExactWeightedEnergyVelocityAdjoint :
+         ExactInitialLagrangianVectorAdjoint);
+   FunctionCoefficient exact_e(
+      weighted_energy ? ExactWeightedEnergyEnergyAdjoint :
+                        ExactInitialLagrangianEnergyAdjoint);
    const real_t x_error = lambda_x_gf.ComputeL2Error(exact_x);
    const real_t v_error = lambda_v_gf.ComputeL2Error(exact_v);
    const real_t e_error = lambda_e_gf.ComputeL2Error(exact_e);
    const real_t combined_error =
       std::sqrt(x_error*x_error + v_error*v_error + e_error*e_error);
+   const real_t objective_value =
+      weighted_energy ? weighted_objective->Value(final_state) : 0.0;
+   constexpr real_t exact_objective = 111.0 / 64.0;
    const long long global_elements = H1.GetMesh()->GetGlobalNE();
    const HYPRE_BigInt global_h1_size = H1.GlobalTrueVSize();
    const HYPRE_BigInt global_l2_size = L2.GlobalTrueVSize();
@@ -579,20 +904,31 @@ bool VerifyTaylorGreenLagrangianManufacturedAdjoint(
    if (Mpi::Root())
    {
       out << std::scientific << std::setprecision(16)
-          << "\nTaylor--Green direct Lagrangian manufactured-adjoint sample\n"
+          << "\nTaylor--Green "
+          << (weighted_energy ? "endpoint-only weighted-energy" :
+                                "direct Lagrangian")
+          << " manufactured-adjoint sample\n"
           << "  elements                         = " << global_elements << '\n'
           << "  H1 true dofs                     = " << global_h1_size << '\n'
           << "  L2 true dofs                     = " << global_l2_size << '\n'
           << "  time integrator                  = CFL-adaptive "
           << solver.Name() << '\n'
-          << "  final time                       = " << final_time << '\n'
-          << "  initial coordinate-adjoint error = " << x_error << '\n'
+          << "  final time                       = " << final_time << '\n';
+      if (weighted_energy)
+      {
+         out << "  endpoint objective               = " << objective_value << '\n'
+             << "  exact endpoint objective         = " << exact_objective << '\n'
+             << "  endpoint objective error         = "
+             << std::abs(objective_value - exact_objective) << '\n';
+      }
+      out << "  initial coordinate-adjoint error = " << x_error << '\n'
           << "  initial velocity-adjoint error   = " << v_error << '\n'
           << "  initial energy-adjoint error     = " << e_error << '\n'
           << "  combined initial-adjoint error   = " << combined_error << '\n';
    }
 
-   return std::isfinite(combined_error);
+   return std::isfinite(combined_error) &&
+          (!weighted_energy || std::isfinite(objective_value));
 }
 
 } // namespace mfem::hydrodynamics

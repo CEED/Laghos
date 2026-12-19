@@ -59,16 +59,20 @@
 #include "laghos_kinetic_energy_adjoint.hpp"
 #include "laghos_solver.hpp"
 #include "laghos_tg_adjoint.hpp"
-#include "laghos_tg_lagrangian_manufactured.hpp"
-#include "laghos_tg_weighted_energy_manufactured.hpp"
+#include "laghos_tg_manufactured.hpp"
 #include "laghos_tests.hpp"
 
 using namespace mfem;
 
 // Choice for the problem setup.
-int problem;
+static int problem;
 
-int laghos(int argc, char *argv[])
+static real_t rho0(const Vector &x);
+static real_t gamma_func(const Vector &x);
+static void v0(const Vector &x, Vector &v);
+static real_t e0(const Vector &x);
+
+int main(int argc, char *argv[])
 {
    LaghosResults *results = laghos_results; // set by laghos_tests
    if (!Mpi::IsInitialized()) { Mpi::Init(); }
@@ -257,10 +261,11 @@ int laghos(int argc, char *argv[])
       viscosity_type = 7;
       paraview = false;
    }
-#ifndef LAGHOS_NO_MAIN
+#ifndef LAGHOS_TESTS
    hydro_options.timings = true;
    if (Mpi::Root()) { args.PrintOptions(mfem::out); }
 #endif
+
    const bool global_qf = !strcmp(qf_backend, "global");
    MFEM_VERIFY(global_qf || !strcmp(qf_backend, "local"),
                "unknown q-function backend: " << qf_backend);
@@ -402,25 +407,6 @@ int laghos(int argc, char *argv[])
 
    ParGridFunction x0_gf = x_gf;
 
-   const auto v0 = [](const Vector &x, Vector &v)
-   {
-      switch (problem)
-      {
-         case 0:
-            v(0) =  sin(M_PI*x(0)) * cos(M_PI*x(1));
-            v(1) = -cos(M_PI*x(0)) * sin(M_PI*x(1));
-            if (x.Size() == 3)
-            {
-               v(0) *= cos(M_PI*x(2));
-               v(1) *= cos(M_PI*x(2));
-               v(2) = 0.0;
-            }
-            break;
-         case 1: v = 0.0; break;
-         case 3: v = 0.0; break;
-         default: MFEM_ABORT("error");
-      }
-   };
    VectorFunctionCoefficient v_coeff(dim, v0);
    v_gf.ProjectCoefficient(v_coeff);
    for (int i = 0; i < ess_vdofs.Size(); i++)
@@ -435,18 +421,6 @@ int laghos(int argc, char *argv[])
    // is to get a high-order representation of the initial condition. Note that
    // this density is a temporary function and it will not be updated during the
    // time evolution.
-   const auto rho0 = [&dim](const Vector &x)
-   {
-      switch (problem)
-      {
-         case 0: return 1.0;
-         case 1: return 1.0;
-         case 3: return (dim == 2) ? x(0) > 1.0 && x(1) > 1.5 ? 0.125 : 1.0
-                           : x(0) > 1.0 && ((x(1) < 1.5 && x(2) < 1.5) ||
-                                            (x(1) > 1.5 && x(2) > 1.5)) ? 0.125 : 1.0;
-         default: MFEM_ABORT("Problem not supported yet");
-      }
-   };
    ParGridFunction rho0_gf(&L2FESpace);
    FunctionCoefficient rho0_coeff(rho0);
    L2_FECollection l2_fec(order_e, mesh.Dimension());
@@ -454,17 +428,6 @@ int laghos(int argc, char *argv[])
    ParGridFunction l2_rho0_gf(&l2_fes), l2_e(&l2_fes);
    l2_rho0_gf.ProjectCoefficient(rho0_coeff);
    rho0_gf.ProjectGridFunction(l2_rho0_gf);
-
-   const auto gamma_func = [](const Vector &x)
-   {
-      switch (problem)
-      {
-         case 0: return 5.0 / 3.0;
-         case 1: return 1.4;
-         case 3: return (x(0) > 1.0 && x(1) <= 1.5) ? 1.4 : 1.5;
-         default: MFEM_ABORT("Problem not supported yet");
-      }
-   };
 
    if (problem == 1)
    {
@@ -474,31 +437,6 @@ int laghos(int argc, char *argv[])
    }
    else
    {
-      const auto e0 = [&rho0, &gamma_func](const Vector &x)
-      {
-         switch (problem)
-         {
-            case 0:
-            {
-               const real_t denom = 2.0 / 3.0;  // (5/3 - 1) * density.
-               real_t val;
-               if (x.Size() == 2)
-               {
-                  val = 1.0 + (cos(2*M_PI*x(0)) + cos(2*M_PI*x(1))) / 4.0;
-               }
-               else
-               {
-                  val = 100.0 + ((cos(2*M_PI*x(2)) + 2) *
-                                 (cos(2*M_PI*x(0)) + cos(2*M_PI*x(1))) - 2) / 16.0;
-               }
-               return val/denom;
-            }
-            case 1: return 0.0; // This case in initialized in main().
-            case 3: return (x(0) > 1.0) ? 0.1 / rho0(x) / (gamma_func(x) - 1.0)
-                              : 1.0 / rho0(x) / (gamma_func(x) - 1.0);
-            default: MFEM_ABORT("Problem not supported yet");
-         }
-      };
       FunctionCoefficient e_coeff(e0);
       l2_e.ProjectCoefficient(e_coeff);
    }
@@ -562,22 +500,15 @@ int laghos(int argc, char *argv[])
                      rho0_coeff, rho0_gf, mat_gf, S, ir, *hydro, t_final,
                      save_files, visualization);
       }
-      else if (tg_weighted_energy_manufactured_adjoint_check)
+      else if (tg_lagrangian_manufactured_adjoint_check ||
+               tg_weighted_energy_manufactured_adjoint_check)
       {
-         passed = hydrodynamics::
-                  VerifyTaylorGreenWeightedEnergyManufacturedAdjoint(
-                     *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
-                     rho0_coeff, rho0_gf,
+         passed = hydrodynamics::VerifyTaylorGreenManufacturedAdjoint(
+                     *adjoint_solver,
+                     tg_weighted_energy_manufactured_adjoint_check,
+                     H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
                      mat_gf, S, ir, hydro_options.qfunction_backend,
                      *hydro, t_final);
-      }
-      else if (tg_lagrangian_manufactured_adjoint_check)
-      {
-         passed =
-            hydrodynamics::VerifyTaylorGreenLagrangianManufacturedAdjoint(
-               *adjoint_solver, H1FESpace, L2FESpace, ess_tdof, rho0_coeff,
-               rho0_gf, mat_gf, S, ir, hydro_options.qfunction_backend,
-               *hydro, t_final);
       }
       else
       {
@@ -735,10 +666,76 @@ int laghos(int argc, char *argv[])
    return 0;
 }
 
-// The tests compile this file without a second main.
-#ifndef LAGHOS_NO_MAIN
-int main(int argc, char *argv[])
+static real_t rho0(const Vector &x)
 {
-   return laghos(argc, argv);
+   switch (problem)
+   {
+      case 0: return 1.0;
+      case 1: return 1.0;
+      case 3:
+         if (x.Size() == 2)
+         {
+            return (x(0) > 1.0 && x(1) > 1.5) ? 0.125 : 1.0;
+         }
+         return (x(0) > 1.0 && ((x(1) < 1.5 && x(2) < 1.5) ||
+                                 (x(1) > 1.5 && x(2) > 1.5))) ? 0.125 : 1.0;
+      default: MFEM_ABORT("Problem not supported yet");
+   }
 }
-#endif
+
+static real_t gamma_func(const Vector &x)
+{
+   switch (problem)
+   {
+      case 0: return 5.0 / 3.0;
+      case 1: return 1.4;
+      case 3: return (x(0) > 1.0 && x(1) <= 1.5) ? 1.4 : 1.5;
+      default: MFEM_ABORT("Problem not supported yet");
+   }
+}
+
+static void v0(const Vector &x, Vector &v)
+{
+   switch (problem)
+   {
+      case 0:
+         v(0) =  sin(M_PI*x(0)) * cos(M_PI*x(1));
+         v(1) = -cos(M_PI*x(0)) * sin(M_PI*x(1));
+         if (x.Size() == 3)
+         {
+            v(0) *= cos(M_PI*x(2));
+            v(1) *= cos(M_PI*x(2));
+            v(2) = 0.0;
+         }
+         break;
+      case 1: v = 0.0; break;
+      case 3: v = 0.0; break;
+      default: MFEM_ABORT("error");
+   }
+}
+
+static real_t e0(const Vector &x)
+{
+   switch (problem)
+   {
+      case 0:
+      {
+         const real_t denom = 2.0 / 3.0;  // (5/3 - 1) * density.
+         real_t val;
+         if (x.Size() == 2)
+         {
+            val = 1.0 + (cos(2*M_PI*x(0)) + cos(2*M_PI*x(1))) / 4.0;
+         }
+         else
+         {
+            val = 100.0 + ((cos(2*M_PI*x(2)) + 2) *
+                           (cos(2*M_PI*x(0)) + cos(2*M_PI*x(1))) - 2) / 16.0;
+         }
+         return val/denom;
+      }
+      case 1: return 0.0; // This case is initialized in laghos().
+      case 3: return (x(0) > 1.0) ? 0.1 / rho0(x) / (gamma_func(x) - 1.0)
+                                 : 1.0 / rho0(x) / (gamma_func(x) - 1.0);
+      default: MFEM_ABORT("Problem not supported yet");
+   }
+}
