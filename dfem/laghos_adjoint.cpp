@@ -868,6 +868,7 @@ bool RunAdjoint(AdjointODESolver &solver, const bool kinetic_energy,
                 ParGridFunction &material, const BlockVector &initial_state,
                 const IntegrationRule &ir, const int qfunction_backend,
                 LagrangianHydroOperator &hydro, const real_t final_time,
+                const int checkpoint_interval,
                 const bool save_gradients, const bool visualization)
 {
    MFEM_VERIFY(!kinetic_energy || !hydro.taylor_source,
@@ -934,7 +935,7 @@ bool RunAdjoint(AdjointODESolver &solver, const bool kinetic_energy,
    AdjointState gradient(h1_size, l2_size), final_state(h1_size, l2_size);
    ComputeAdjoint(solver, H1, L2, essential_velocity_tdofs,
                   rho0_coefficient, rho0, material, initial_state,
-                  hydro, final_time,
+                  hydro, final_time, checkpoint_interval,
                   terminal_gradient, running_gradient, gradient, &final_state);
 
    AdjointState adjoint_fields(h1_size, l2_size);

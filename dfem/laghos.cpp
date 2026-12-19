@@ -119,7 +119,7 @@ int main(int argc, char *argv[])
    bool kinetic_energy_adjoint = false;
    real_t tg_adjoint_fd_epsilon = 1e-6;
    bool tg_adjoint_fd_check = false;
-   int tg_checkpoint_interval = 5;
+   int checkpoint_interval = 5;
    int dev = 0;
 
    OptionsParser args(argc, argv);
@@ -216,9 +216,12 @@ int main(int argc, char *argv[])
    args.AddOption(&tg_adjoint_fd_check, "-tga-fd", "--tg-adjoint-fd-check",
                   "-no-tga-fd", "--no-tg-adjoint-fd-check",
                   "Enable finite-difference adjoint verification.");
-   args.AddOption(&tg_checkpoint_interval, "-tga-cp-interval",
+   args.AddOption(&checkpoint_interval, "-cp-interval",
+                  "--checkpoint-interval",
+                  "Save an adjoint checkpoint every n accepted steps.");
+   args.AddOption(&checkpoint_interval, "-tga-cp-interval",
                   "--tg-adjoint-checkpoint-interval",
-                  "Save an adjoint checkpoint every n steps.");
+                  "Legacy alias for -cp-interval.");
    args.AddOption(&dev, "-dev", "--dev", "GPU device to use.");
    args.AddOption(&fom, "-f", "--fom", "-no-fom", "--no-fom",
                   "Print the stock-compatible figures of merit table.");
@@ -501,7 +504,8 @@ int main(int argc, char *argv[])
                      tg_weighted_energy_manufactured_adjoint_check,
                      H1FESpace, L2FESpace, ess_tdof, rho0_coeff, rho0_gf,
                      mat_gf, S, ir, hydro_options.qfunction_backend,
-                     *hydro, t_final, save_files, visualization);
+                     *hydro, t_final, checkpoint_interval,
+                     save_files, visualization);
       }
       else
       {
@@ -509,7 +513,7 @@ int main(int argc, char *argv[])
                      *adjoint_solver, H1FESpace, L2FESpace, ess_tdof,
                      rho0_coeff, rho0_gf, mat_gf, S, *hydro, t_final,
                      tg_adjoint_fd_epsilon,
-                     tg_checkpoint_interval, tg_adjoint_fd_check,
+                     checkpoint_interval, tg_adjoint_fd_check,
                      visualization);
       }
       delete hydro;

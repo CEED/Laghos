@@ -18,8 +18,8 @@ void ApplyLagrangianInverseMass(ParFiniteElementSpace &space,
                                 const Vector &covector, Vector &field);
 
 /// Integrate a two-dimensional Lagrangian problem to final_time with the
-/// supplied CFL-adaptive solver and backpropagate the objective through the
-/// fixed schedule of accepted steps.
+/// supplied CFL-adaptive solver, checkpoint accepted states, and backpropagate
+/// through the fixed schedule of accepted steps.
 void ComputeAdjoint(AdjointODESolver &solver,
                     ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
                     const Array<int> &essential_velocity_tdofs,
@@ -28,6 +28,7 @@ void ComputeAdjoint(AdjointODESolver &solver,
                     const ParGridFunction &material,
                     const BlockVector &initial_state,
                     LagrangianHydroOperator &hydro, real_t final_time,
+                    int checkpoint_interval,
                     const AdjointObjectiveGradient &terminal_gradient,
                     const AdjointObjectiveGradient &running_gradient,
                     AdjointState &initial_gradient,

@@ -9,8 +9,8 @@
 namespace mfem::hydrodynamics
 {
 
-/// Advance the selected problem with adaptive time stepping, backpropagate
-/// its objective, and report the initial gradients.
+/// Advance the selected problem with adaptive time stepping, save every
+/// checkpoint_interval-th accepted state, and backpropagate its objective.
 bool RunAdjoint(AdjointODESolver &solver,
                 bool kinetic_energy, bool weighted_energy,
                 ParFiniteElementSpace &H1, ParFiniteElementSpace &L2,
@@ -19,6 +19,7 @@ bool RunAdjoint(AdjointODESolver &solver,
                 ParGridFunction &material, const BlockVector &initial_state,
                 const IntegrationRule &ir, int qfunction_backend,
                 LagrangianHydroOperator &hydro, real_t final_time,
-                bool save_gradients, bool visualization);
+                int checkpoint_interval, bool save_gradients,
+                bool visualization);
 
 } // namespace mfem::hydrodynamics

@@ -969,7 +969,6 @@ AdaptiveTrajectory ProductionAdaptiveTrajectory(ParFiniteElementSpace &H1,
    velocity.SyncAliasMemory(state);
    energy.SyncAliasMemory(state);
 
-   solver.Init(hydro);
    LaghosResults results;
    real_t time = 0.0, dt = 0.0;
    const int status = ForwardPropagate(
@@ -1027,47 +1026,44 @@ void LoadRecordedTrajectory(ParFiniteElementSpace &H1,
    }
 }
 
-// Replay the accepted dFEM schedule from a restored checkpoint. Rejected
-// attempts are absent from the logical trajectory and are never replayed.
-class DifferentiableStatePropagator : public StatePropagator
+// Replay the accepted schedule with the native solver. Rejected attempts are
+// absent from the logical trajectory and are never replayed.
+class AcceptedStatePropagator : public StatePropagator
 {
 private:
    ODECheckpointer &checkpoints;
-   ParFiniteElementSpace &H1, &L2;
-   DifferentiableHydroModel &model;
+   LagrangianHydroOperator &hydro;
    AdjointODESolver &solver;
    const std::vector<real_t> &times, &step_sizes;
 
 public:
-   DifferentiableStatePropagator(
-      ODECheckpointer &checkpoints_, ParFiniteElementSpace &h1,
-      ParFiniteElementSpace &l2, DifferentiableHydroModel &model_,
+   AcceptedStatePropagator(
+      ODECheckpointer &checkpoints_, LagrangianHydroOperator &hydro_,
       AdjointODESolver &solver_,
       const std::vector<real_t> &times_,
       const std::vector<real_t> &step_sizes_) :
-      checkpoints(checkpoints_), H1(h1), L2(l2), model(model_),
+      checkpoints(checkpoints_), hydro(hydro_),
       solver(solver_), times(times_), step_sizes(step_sizes_) { }
 
    void Advance(StateId from, StateId to) override
    {
       MFEM_VERIFY(from >= StateId{0} && to >= from &&
                   checkpoints.CurrentState() == from,
-                  "invalid dFEM transition from " << from << " to " << to);
+                  "invalid adjoint replay transition from " << from
+                  << " to " << to);
       auto parameters = checkpoints.GetStateParameters();
       MFEM_VERIFY(parameters.time && parameters.dt,
-                  "dFEM propagation requires time and dt");
+                  "adjoint replay requires time and dt");
 
-      HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState next(H1.GetTrueVSize(), L2.GetTrueVSize());
-      ExtractTrueState(H1, L2, checkpoints.GetVector(), state);
       for (StateId position = from; position < to; ++position)
       {
          const int n = static_cast<int>(position.value);
          MFEM_VERIFY(n >= 0 && n < static_cast<int>(step_sizes.size()),
-                     "dFEM replay step is outside the accepted schedule");
-         solver.Replay(model, state, step_sizes[n], next);
-         Copy(next, state);
-         SetLocalState(H1, L2, state, checkpoints.GetVector());
+                     "adjoint replay step is outside the accepted schedule");
+         real_t replay_time = times[n];
+         real_t replay_dt = step_sizes[n];
+         hydro.ResetQuadratureData();
+         solver.Step(checkpoints.GetVector(), replay_time, replay_dt, nullptr);
          checkpoints.SetCurrentState(position + 1);
          *parameters.time = times[n + 1];
          *parameters.dt = n + 1 < static_cast<int>(step_sizes.size()) ?
@@ -1287,6 +1283,7 @@ void ComputeAdjoint(AdjointODESolver &solver,
                     const ParGridFunction &material,
                     const BlockVector &initial_state,
                     LagrangianHydroOperator &hydro, real_t final_time,
+                    int checkpoint_interval,
                     const AdjointObjectiveGradient &terminal_gradient,
                     const AdjointObjectiveGradient &running_gradient,
                     AdjointState &initial_gradient,
@@ -1297,26 +1294,57 @@ void ComputeAdjoint(AdjointODESolver &solver,
    MFEM_VERIFY(H1.GetMesh()->Dimension() == 2,
                "adjoint integration currently requires a 2D mesh");
    MFEM_VERIFY(final_time > 0.0, "final time must be positive");
+   MFEM_VERIFY(checkpoint_interval > 0,
+               "checkpoint interval must be positive");
 
    HydroState state(H1.GetTrueVSize(), L2.GetTrueVSize());
    ExtractTrueState(H1, L2, initial_state, state);
    DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
                                   rho0, material, state.x, hydro);
 
-   // Forward propagation - record the trajectory.
-   std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
-   const AdjointStepCallback record_step =
-      [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
+   solver.Init(hydro);
+   BlockVector checkpoint_state(initial_state);
+   StateId checkpoint_step{0};
+   real_t checkpoint_time = 0.0;
+   real_t checkpoint_dt = 0.0;
+   ODECheckpointer::StateParameters checkpoint_parameters{
+      &checkpoint_step, &checkpoint_time, &checkpoint_dt
+   };
+   ODEMemorySnapshotCheckpointer checkpoints(
+      checkpoint_state, solver, checkpoint_parameters);
+
+   // Store the start state and dt of every checkpoint_interval-th accepted
+   // step. Rejected attempts never reach this callback.
+   int recorded_steps = 0;
+   const AdjointStepCallback record_checkpoint =
+      [&](AdjointODESolver::StepDataPtr step_data)
    {
-      recorded_steps.push_back(std::move(step_data));
+      if (recorded_steps % checkpoint_interval == 0)
+      {
+         static_cast<Vector &>(checkpoint_state) = step_data->state;
+         checkpoint_step = StateId{recorded_steps};
+         checkpoint_time = step_data->time;
+         checkpoint_dt = step_data->dt;
+         checkpoints.Store(CheckpointId{
+            static_cast<std::uint64_t>(recorded_steps / checkpoint_interval)});
+      }
+      recorded_steps++;
    };
    HydroState production_final(H1.GetTrueVSize(), L2.GetTrueVSize());
    AdaptiveTrajectory adaptive = ProductionAdaptiveTrajectory(
       H1, L2, initial_state, hydro, solver, final_time,
-      production_final, record_step);
+      production_final, record_checkpoint);
 
-   LoadRecordedTrajectory(H1, L2, recorded_steps, adaptive);
+   const int accepted_steps = static_cast<int>(adaptive.step_sizes.size());
+   MFEM_VERIFY(recorded_steps == accepted_steps,
+               "the forward solve did not record every accepted step");
    if (final_state) { Copy(production_final, *final_state); }
+
+   const std::size_t checkpoint_count =
+      1 + (accepted_steps - 1) / checkpoint_interval;
+   MFEM_VERIFY(checkpoints.Size() == checkpoint_count,
+               "the forward solve did not save every expected checkpoint");
+
    if (Mpi::Root())
    {
       const auto dt_range = std::minmax_element(adaptive.step_sizes.begin(),
@@ -1329,22 +1357,46 @@ void ComputeAdjoint(AdjointODESolver &solver,
           << adaptive.step_sizes.size() << '\n'
           << "  repeated attempts               = " << adaptive.repetitions << '\n'
           << "  accepted dt range               = " << *dt_range.first
-          << " / " << *dt_range.second << '\n';
+          << " / " << *dt_range.second << '\n'
+          << "  checkpoint interval/count       = " << checkpoint_interval
+          << " / " << checkpoint_count << '\n';
    }
 
-   // Backward propagation.
-   const int accepted_steps = static_cast<int>(adaptive.step_sizes.size());
+   AcceptedStatePropagator propagator(
+      checkpoints, hydro, solver, adaptive.times, adaptive.step_sizes);
+   const std::size_t window_capacity =
+      static_cast<std::size_t>(
+         std::min(accepted_steps, checkpoint_interval) + 1);
+   ODEMemorySnapshotCheckpointer window_store(
+      checkpoint_state, solver, checkpoint_parameters, window_capacity);
+   ExactCheckpointWindow window(window_store, window_capacity);
+   CheckpointController reverse_controller(checkpoints, propagator, &window);
+
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
-   terminal_gradient(adaptive.states.back(), final_time, lambda_next);
+   terminal_gradient(production_final, final_time, lambda_next);
    lambda_next.v.SetSubVector(ess_tdofs_v, 0.0);
    HydroState lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
+   if (Mpi::Root()) { out << "\nCheckpointed reverse sweep\n"; }
    for (int n = accepted_steps - 1; n >= 0; n--)
    {
-      solver.Backpropagate(*recorded_steps[n], model, running_gradient,
+      reverse_controller.RestoreState(StateId{n});
+      BlockVector replay_state(checkpoint_state);
+      AdjointODESolver::StepDataPtr replay_step = solver.NewStepData();
+      real_t replay_time = adaptive.times[n];
+      real_t replay_dt = adaptive.step_sizes[n];
+      hydro.ResetQuadratureData();
+      solver.Step(replay_state, replay_time, replay_dt, replay_step.get());
+      if (Mpi::Root())
+      {
+         out << "  restore/replay to state " << n << '\n'
+             << "  reverse step " << n + 1 << " -> " << n << '\n';
+      }
+      solver.Backpropagate(*replay_step, model, running_gradient,
                            lambda_next, lambda);
       Copy(lambda, lambda_next);
    }
    Copy(lambda_next, initial_gradient);
+   RestoreReferenceMesh(initial_state, hydro);
 }
 
 bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
@@ -1380,6 +1432,9 @@ bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
    DifferentiableHydroModel model(H1, L2, ess_tdofs_v, rho0_coefficient,
                                   rho0, material, state.x, hydro);
 
+   // This verification path keeps all stages as a reference for its transpose
+   // and checkpoint/full-adjoint comparisons. Production adjoints do not.
+   solver.Init(hydro);
    std::vector<AdjointODESolver::StepDataPtr> recorded_steps;
    const AdjointStepCallback record_step =
       [&recorded_steps](AdjointODESolver::StepDataPtr step_data)
@@ -1428,9 +1483,8 @@ bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
              << ", t = " << checkpoint_time << '\n';
       }
    }
-   DifferentiableStatePropagator propagator(
-      checkpoints, H1, L2, model, solver,
-      adaptive.times, adaptive.step_sizes);
+   AcceptedStatePropagator propagator(
+      checkpoints, hydro, solver, adaptive.times, adaptive.step_sizes);
 
    HydroState initial_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
    HydroState lambda_next(H1.GetTrueVSize(), L2.GetTrueVSize());
@@ -1565,7 +1619,8 @@ bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
       Norml2(checkpoint_gradient_difference, comm) /
       std::max(Norml2(lambda_0, comm), real_t(1.0));
 
-   const real_t directional_adjoint = Dot(lambda_0, initial_direction, comm);
+   const real_t directional_adjoint =
+      Dot(checkpoint_lambda, initial_direction, comm);
    real_t directional_fd = 0.0;
    real_t directional_relative_error = 0.0;
    real_t gradient_relative_error = 0.0;
@@ -1666,7 +1721,8 @@ bool VerifyTaylorGreenAdjoint(AdjointODESolver &solver,
       finite_difference_block(&HydroState::e, nullptr);
 
       HydroState gradient_difference(H1.GetTrueVSize(), L2.GetTrueVSize());
-      Add(lambda_0, -1.0, finite_difference_gradient, gradient_difference);
+      Add(checkpoint_lambda, -1.0, finite_difference_gradient,
+          gradient_difference);
       gradient_relative_error =
          Norml2(gradient_difference, comm) /
          std::max(Norml2(finite_difference_gradient, comm), real_t(1.0));
