@@ -505,6 +505,17 @@ constexpr int WEIGHTED_ENERGY_VALUE = 24;
 constexpr real_t WEIGHT_AMPLITUDE = 0.25;
 constexpr real_t GAMMA = 5.0 / 3.0;
 
+template <typename T>
+MFEM_HOST_DEVICE T TaylorGreenWeight(const T &x1, const T &x2)
+{
+   using std::sin;
+   const T s1 = sin(M_PI * x1), s2 = sin(M_PI * x2);
+   const T s1_squared = s1 * s1, s2_squared = s2 * s2;
+   return 1.0 + WEIGHT_AMPLITUDE *
+          s1_squared * s1_squared * s1_squared *
+          s2_squared * s2_squared * s2_squared;
+}
+
 template <int DIM>
 struct TaylorGreenWeightedEnergySourceQFunction
 {
@@ -526,12 +537,18 @@ struct TaylorGreenWeightedEnergySourceQFunction
       using std::sin;
       const dscalar_t c1 = cos(2.0 * M_PI * x(0));
       const dscalar_t c2 = cos(2.0 * M_PI * x(1));
-      const dscalar_t weight = 1.0 + WEIGHT_AMPLITUDE * c1 * c2;
+      const dscalar_t weight = TaylorGreenWeight(x(0), x(1));
+      const dscalar_t s1 = sin(M_PI * x(0)), s2 = sin(M_PI * x(1));
+      const dscalar_t s1_squared = s1 * s1, s2_squared = s2 * s2;
+      const dscalar_t s1_fourth = s1_squared * s1_squared;
+      const dscalar_t s2_fourth = s2_squared * s2_squared;
       dvec weight_gradient;
-      weight_gradient(0) = -2.0 * M_PI * WEIGHT_AMPLITUDE *
-                           sin(2.0 * M_PI * x(0)) * c2;
-      weight_gradient(1) = -2.0 * M_PI * WEIGHT_AMPLITUDE * c1 *
-                           sin(2.0 * M_PI * x(1));
+      weight_gradient(0) = 6.0 * M_PI * WEIGHT_AMPLITUDE *
+                           s1_fourth * s1 * cos(M_PI * x(0)) *
+                           s2_fourth * s2_squared;
+      weight_gradient(1) = 6.0 * M_PI * WEIGHT_AMPLITUDE *
+                           s1_fourth * s1_squared *
+                           s2_fourth * s2 * cos(M_PI * x(1));
 
       const dscalar_t density = rho0 * det(J0) / det(J);
       const dscalar_t total_specific_energy =
@@ -574,10 +591,7 @@ struct TaylorGreenWeightedEnergyObjectiveQFunction
                    const mat &J0, const real_t &quadrature_weight,
                    dscalar_t &value) const
    {
-      using std::cos;
-      const dscalar_t weight =
-         1.0 + WEIGHT_AMPLITUDE *
-         cos(2.0 * M_PI * x(0)) * cos(2.0 * M_PI * x(1));
+      const dscalar_t weight = TaylorGreenWeight(x(0), x(1));
       value = rho0 * weight *
               (energy + 0.5 * (velocity * velocity)) *
               det(J0) * quadrature_weight;
@@ -800,21 +814,21 @@ real_t ExactTotalSpecificEnergy(const Vector &a)
 
 real_t ExactWeight(const Vector &a)
 {
-   return 1.0 + WEIGHT_AMPLITUDE *
-          std::cos(2.0 * M_PI * a(0)) *
-          std::cos(2.0 * M_PI * a(1));
+   return TaylorGreenWeight(a(0), a(1));
 }
 
 void ExactWeightedEnergyPositionAdjoint(const Vector &a, Vector &lambda)
 {
    const real_t total_energy = ExactTotalSpecificEnergy(a);
    lambda.SetSize(2);
-   lambda(0) = -2.0 * M_PI * WEIGHT_AMPLITUDE * total_energy *
-               std::sin(2.0 * M_PI * a(0)) *
-               std::cos(2.0 * M_PI * a(1));
-   lambda(1) = -2.0 * M_PI * WEIGHT_AMPLITUDE * total_energy *
-               std::cos(2.0 * M_PI * a(0)) *
-               std::sin(2.0 * M_PI * a(1));
+   lambda(0) = 6.0 * M_PI * WEIGHT_AMPLITUDE * total_energy *
+               std::pow(std::sin(M_PI * a(0)), 5) *
+               std::cos(M_PI * a(0)) *
+               std::pow(std::sin(M_PI * a(1)), 6);
+   lambda(1) = 6.0 * M_PI * WEIGHT_AMPLITUDE * total_energy *
+               std::pow(std::sin(M_PI * a(0)), 6) *
+               std::pow(std::sin(M_PI * a(1)), 5) *
+               std::cos(M_PI * a(1));
 }
 
 void ExactWeightedEnergyVelocityAdjoint(const Vector &a, Vector &lambda)
@@ -1057,7 +1071,8 @@ bool RunAdjoint(AdjointODESolver &solver, const bool kinetic_energy,
       std::sqrt(x_error*x_error + v_error*v_error + e_error*e_error);
    const real_t objective_value =
       weighted_energy ? weighted_objective->Value(final_state) : 0.0;
-   constexpr real_t exact_objective = 111.0 / 64.0;
+   constexpr real_t exact_objective = 7.0 / 4.0 +
+                                    WEIGHT_AMPLITUDE * 1675.0 / 16384.0;
    const long long global_elements = H1.GetMesh()->GetGlobalNE();
    const HYPRE_BigInt global_h1_size = H1.GlobalTrueVSize();
    const HYPRE_BigInt global_l2_size = L2.GlobalTrueVSize();
