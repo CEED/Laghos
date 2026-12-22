@@ -857,23 +857,6 @@ real_t ZeroCoefficient(const Vector &)
    return 0.0;
 }
 
-class SourceOverride
-{
-private:
-   LagrangianHydroOperator &hydro;
-   std::shared_ptr<DifferentiableOperator> original;
-
-public:
-   SourceOverride(LagrangianHydroOperator &hydro_,
-                  std::shared_ptr<DifferentiableOperator> replacement) :
-      hydro(hydro_), original(hydro_.taylor_source_mf)
-   {
-      hydro.taylor_source_mf = std::move(replacement);
-   }
-
-   ~SourceOverride() { hydro.taylor_source_mf = original; }
-};
-
 bool RunAdjoint(AdjointODESolver &solver, const bool kinetic_energy,
                 const bool weighted_energy, ParFiniteElementSpace &H1,
                 ParFiniteElementSpace &L2,
@@ -938,19 +921,19 @@ bool RunAdjoint(AdjointODESolver &solver, const bool kinetic_energy,
       }
       else { lagrangian_objective->RunningGradient(state, time, gradient); }
    };
-   std::shared_ptr<DifferentiableOperator> source = hydro.taylor_source_mf;
+   const auto original_source = hydro.taylor_source_mf;
    if (weighted_energy)
    {
-      source = CreateWeightedEnergySource(H1, L2, material, ir,
-                                          qfunction_backend);
+      hydro.taylor_source_mf = CreateWeightedEnergySource(
+                                 H1, L2, material, ir, qfunction_backend);
    }
-   SourceOverride source_override(hydro, source);
 
    AdjointState gradient(h1_size, l2_size), final_state(h1_size, l2_size);
    ComputeAdjoint(solver, H1, L2, essential_velocity_tdofs,
                   rho0_coefficient, rho0, material, initial_state,
                   hydro, final_time, checkpoint_interval,
                   terminal_gradient, running_gradient, gradient, &final_state);
+   hydro.taylor_source_mf = original_source;
 
    AdjointState adjoint_fields(h1_size, l2_size);
    Array<int> no_essential_dofs;

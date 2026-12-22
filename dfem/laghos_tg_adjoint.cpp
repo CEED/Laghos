@@ -1310,8 +1310,8 @@ void ComputeAdjoint(AdjointODESolver &solver,
    ODECheckpointer::StateParameters checkpoint_parameters{
       &checkpoint_step, &checkpoint_time, &checkpoint_dt
    };
-   ODEMemorySnapshotCheckpointer checkpoints(
-      checkpoint_state, solver, checkpoint_parameters);
+   ODEMemorySnapshotCheckpointer checkpoints(checkpoint_state, solver,
+                                             checkpoint_parameters);
 
    // Store the start state and dt of every checkpoint_interval-th accepted
    // step. Rejected attempts never reach this callback.
@@ -1325,8 +1325,8 @@ void ComputeAdjoint(AdjointODESolver &solver,
          checkpoint_step = StateId{recorded_steps};
          checkpoint_time = step_data->time;
          checkpoint_dt = step_data->dt;
-         checkpoints.Store(CheckpointId{
-            static_cast<std::uint64_t>(recorded_steps / checkpoint_interval)});
+         const CheckpointId checkpoint_id(recorded_steps / checkpoint_interval);
+         checkpoints.Store(checkpoint_id);
       }
       recorded_steps++;
    };
