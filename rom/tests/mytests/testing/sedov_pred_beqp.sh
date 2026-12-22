@@ -17,6 +17,8 @@
 #   V3: TEST=0.9 OUT=sedov_v3_beqp
 #   V4: the defaults (OUT=sedov_v4_beqp), then on 2 ranks
 #       NP=2 OUT=sedov_v4r2_beqp
+#   Rule independence: PREPBEF=1.1 OUT=sedov_v4p_beqp
+#       (the rules and all results must match V4)
 
 set -e
 
@@ -26,10 +28,14 @@ TF=${TF:-0.02}
 TRAIN=${TRAIN:-"0.9 1.1"}
 # Testing -bef values, run one after another.
 TEST=${TEST:-"1.0 1.2"}
+# -bef value passed to prep.
+# The rules must not depend on it.
+# Ignored for load.
+PREPBEF=${PREPBEF:-0.9}
 # Offset type: interpolate (predictive), or load (one training run).
 ROSTYPE=${ROSTYPE:-interpolate}
 OUT=${OUT:-sedov_v4_beqp}
-# Ranks for stages 1, 2, 3, 5 (stage 4 is always 1).
+# Ranks for all stages but online (always 1).
 NP=${NP:-1}
 
 P="-p 1 -m data/cube01_hex.mesh -rs 2 -ok 2 -ot 1 -pt 211 -cfl 0.5"
@@ -50,6 +56,9 @@ if [ "$ROSTYPE" = load ] && [ $(echo $TEST | wc -w) -ne 1 ]; then
   echo "ERROR: ROSTYPE=load takes a single TEST value" >&2
   exit 1
 fi
+
+# load skips the projection stage, so prep uses the testing value.
+if [ "$ROSTYPE" = load ]; then PREPBEF=$TEST; fi
 
 # Guard: files left by an earlier run would mix with this one.
 if [ -d run/$OUT ]; then
@@ -80,9 +89,15 @@ if [ -z "$NWIN" ] || [ "$NWIN" -lt 1 ]; then
   exit 1
 fi
 
-# 3-5. Per testing parameter: ground truth, prep, online, restore.
-# Prep overwrites the shared files of run/$OUT (sample mesh, reduced
-# dimensions), so the testing parameters run one after another.
+# 3. Prep (parallel), once: quadrature rules, sample mesh, and the data
+# derived from each training parameter's offsets.
+# They do not depend on the testing parameter.
+$RUN -n $NP laghos -o $OUT $P -bef $PREPBEF -online -romhrprep \
+     -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
+     -lqnnls -maxnnls 500
+
+# 4-6. Per testing parameter: ground truth, projection of the initial
+# condition and combination of the offsets, online, restore.
 for BEF in $TEST; do
   echo "Testing parameter: $BEF"
   # Each testing parameter keeps its solution, offset and ROMsol files
@@ -96,10 +111,13 @@ for BEF in $TEST; do
   $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -writesol \
        -visit --visitfilename truth_$BEF
 
-  # Online prep (parallel).
-  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrprep \
-       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
-       -lqnnls -maxnnls 500
+  # Projection of the initial condition on the window 0 basis, and
+  # combination of the training offsets.
+  # Not needed for load, whose prep does both at the testing value.
+  if [ "$ROSTYPE" != load ]; then
+    $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrproj \
+         -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE
+  fi
 
   # Online: always -n 1.
   # The sample mesh lives on rank 0 and -n>1 deadlocks in readSP.

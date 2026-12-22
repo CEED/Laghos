@@ -80,8 +80,9 @@ parametric flow with distinct training and testing parameters.
 3. **Prep, online, restore** at the test parameter.
    Prep builds the FOM operator at the test parameter, projects the
    test initial condition, and writes `ROMsol/romS_0`.
-   For CEQP, prep runs once and `-romhrproj` does the projection (see
-   "Offline CEQP rule").
+   Prep now runs once for both methods, and `-romhrproj` does the
+   work of each test value (see "Offline CEQP rule" and "Offline BEQP
+   rules").
 4. **Ground truth**: a separate FOM run at the test parameter with
    `-writesol`.
 
@@ -130,7 +131,8 @@ Changes:
     type is `interpolate`: read parameter s's offsets once per s and
     pass them in;
   - the extra t = 0 snapshot (s = -1): keeps the member offset (the
-    interpolated one);
+    interpolated one); later replaced by the K training initial
+    states;
   - all other cases: unchanged.
 - Guard: when offsets are added and `nsets > 1`, require
   `interpolate`, since the `load` and `initial` offset files carry no
@@ -222,17 +224,14 @@ Both keep the paper discretization.
 2. Merge with `-nset 2`.
 3. For each testing value (1.0, then 1.2): a ground-truth FOM run
    with `-writesol`, with the same rank count N as restore (the
-   solution files are per rank), then prep, online (always `-n 1`)
-   and restore.
-   The CEQP scripts run prep once, before this loop, and `-romhrproj`
-   in its place.
+   solution files are per rank), then `-romhrproj`, online (always
+   `-n 1`) and restore.
+   Prep runs once, before this loop.
 
 Each testing value uses `-pardir bef<value>`, so its solution files,
 interpolated offsets and `ROMsol` live in `run/$OUT/bef<value>`.
-Prep also writes shared files directly in `run/$OUT` (sample mesh,
-reduced dimensions), which the next testing value overwrites, so the
-testing values run one after another, each through restore.
-For CEQP these files do not depend on the testing value.
+Prep writes the shared files directly in `run/$OUT` (rules, sample
+mesh, reduced dimensions); they do not depend on the testing value.
 `-rostype load` reads the merge's offsets from `run/$OUT` itself, so
 it takes no `-pardir` and a single testing value (the scripts check).
 
@@ -302,8 +301,8 @@ parameter, so V1 and V2 stay valid.
     BEQP does not conserve energy exactly, so a drift well above
     CEQP's is expected.
   - BEQP: the 1.2 results must match a run testing at 1.2 alone,
-    which shows that the shared prep files left by 1.0 do not leak in.
-  - CEQP: the results must not depend on the `-bef` given to prep.
+    which shows that no files left by 1.0 leak in.
+  - The results must not depend on the `-bef` given to prep.
   - Repeated at 2 ranks to check rank invariance.
 
 ### Run recipes
@@ -333,17 +332,17 @@ logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
   `NP=2 OUT=sedov_v4r2_<m>`.
   Isolation check (BEQP): `TEST=1.2 OUT=sedov_v4b_beqp` must match
   the 1.2 results of `sedov_v4_beqp`.
-  Rule independence (CEQP): `PREPBEF=1.1 OUT=sedov_v4p_ceqp` must
-  match `sedov_v4_ceqp`, whose prep uses 0.9.
-  Compare the rule files of the two folders with `h5diff` (`nnlsV*`)
-  and `cmp` (`nnlsElems*`), and the errors.
+  Rule independence: `PREPBEF=1.1 OUT=sedov_v4p_<m>` must match
+  `sedov_v4_<m>`, whose prep uses 0.9.
+  Compare the rule files of the two folders with `h5diff` (`nnlsV*`,
+  and `nnlsE*` for BEQP) and `cmp` (`nnlsElems*`), and the errors.
   Runs made with the IDW offsets do not count at 1.2; at 1.0 they must
   agree with the new ones closely, but not bitwise.
-  Repeat the V3 log checks (at both testing values for BEQP), and
-  check that every NNLS solve reports "converged".
+  Repeat the V3 log checks, and check that every NNLS solve reports
+  "converged", and that the projection errors printed by `-romhrproj`
+  are near round-off.
   For CEQP also check that window 0 drops the second position and
-  energy offsets ("dropped (dependent)"), and that the projection
-  errors printed by `-romhrproj` are near round-off.
+  energy offsets ("dropped (dependent)").
 
 Name each log after its `OUT`, e.g.
 `> tests/mytests/testing/sedov_v1_<m>.out 2>&1`.
@@ -393,7 +392,7 @@ the paper's predictive results, and runs after V1-V4 pass.
 ## Offline CEQP rule (decided 2026-12-22)
 
 Replaces the CEQP offset treatment of option (a); BEQP keeps the
-interpolated offset.
+interpolated offset (see "Offline BEQP rules").
 
 ### Problem
 
@@ -461,16 +460,6 @@ classes.
   near round-off, energy conserved to about 1e-14; errors and online
   time compared with the single interpolated offset.
 
-### BEQP prep still runs per test value
-
-- BEQP's basis does not depend on the test value; only the t = 0
-  snapshot of window 0 does, and with it one NNLS solve.
-  Its scripts still repeat the whole prep for each test value, so BEQP
-  will look more expensive than CEQP only because of how its stages
-  are split.
-- Once the CEQP changes are done, consider splitting the BEQP stages
-  in the same way, so that its rule is also computed once, offline.
-
 ### For the paper
 
 - The speedup S covers the online stage only.
@@ -480,6 +469,65 @@ classes.
   mentions the 1_E column.
 - The rule is independent of the test value for `-bef` only: under
   `-rhof` the mass matrix and the forces depend on it.
+
+## Offline BEQP rules (2026-12-22)
+
+BEQP's stages are now split like CEQP's, so that prep runs once and
+the two offline costs are comparable.
+With prep repeated for each test value, BEQP would look more expensive
+than CEQP only because of how its stages were split.
+
+- Its bases never depended on the test value; only the t = 0 snapshot
+  of window 0 did, and with it that window's velocity rule.
+  It is now the K training initial states, as for CEQP.
+- The interpolated offset of every window still depends on the test
+  value, and so do the quantities derived from it: `BXt_initV<w>`,
+  `BtInitDiff{X,V,E}_<w>` and the sample mesh offsets
+  `init{X,V,E}sp_<w>`.
+  They are linear in the offset, so prep saves them for each training
+  parameter (`ROMoffset/param<p>_*`), and `-romhrproj` combines them
+  with the interpolation weights.
+- `-romhrproj` also interpolates the full offsets (needed by restore)
+  and projects the test initial condition.
+- The rule files are in `run/$OUT`; everything that depends on the
+  test value is in its own folder, now including `BtInitDiff*`.
+- Prep still writes the test value's files for its own `-bef`, so runs
+  without `-romhrproj` keep working if prep uses the test value.
+- `-rostype load` is unchanged, and does not use `-romhrproj`.
+  The validation script then runs prep at the testing value.
+
+| Stage | Runs |
+|---|---|
+| Offline FOM runs, merge | once |
+| Prep: NNLS, sample mesh, window projections | once |
+| Offset combination, projection of the initial condition | per test value |
+| Online, restore | per test value |
+
+Tested outside the code like the CEQP changes, before compiling: for
+K = 1 the NNLS matrix and all files of the test value are identical to
+the previous code's; for K = 2 and 3 the files agree to round-off.
+
+### Validation (BEQP)
+
+- V1 and V2 (K = 1) must match the current results exactly.
+- V3 and V4: only the window 0 velocity rule changes; the other rules
+  match those of the previous runs.
+- Rule independence and test value isolation: see V4 in "Run recipes".
+
+## Redundant NNLS constraints (observation)
+
+- The LQ step reports many nearly dependent constraints, e.g. 30 of 66
+  (BEQP, velocity) and 74 of 154 (CEQP) in window 0 of V4 (runs before
+  the offline rules).
+- It does not remove them.
+  From the code, each one should become a constraint in an arbitrary
+  direction, set by round-off (not tested).
+  The solutions have one point per constraint, so the rules may be
+  larger than they need to be, for both methods.
+- The training initial states of window 0 add to them: for Sedov their
+  forces are proportional to each other, and their energy equations
+  are zero.
+- Not changed for now, since it would change all reproductive results.
 
 ## Future work
 
