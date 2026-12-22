@@ -297,8 +297,9 @@ int main(int argc, char *argv[])
                    "Enable or disable ROM hyperreduction preprocessing.");
     args.AddOption(&romOptions.projectInit, "-romhrproj",
                    "--romhrproj", "-no-romhrproj", "--no-romhrproj",
-                   "Enable or disable only projecting the initial state, "
-                   "after ROM hyperreduction preprocessing.");
+                   "Enable or disable only projecting the initial state and "
+                   "combining the training offsets, after ROM hyperreduction "
+                   "preprocessing.");
     args.AddOption(&romOptions.staticSVD, "-romsvds", "--romsvdstatic", "-no-romsvds", "--no-romsvds",
                    "Enable or disable ROM static SVD.");
     args.AddOption(&romOptions.randomizedSVD, "-romsvdrm", "--romsvdrandom", "-no-romsvdrm", "--no-romsvdrm",
@@ -738,10 +739,11 @@ int main(int argc, char *argv[])
         VerifyOfflineParam(dim, dt, romOptions, numWindows, twfile, offlineParam_outputPath, false);
     }
     if ((rom_online || rom_restore) &&
-            romOptions.hyperreductionSamplingType == eqp_energy &&
+            isEQP(romOptions.hyperreductionSamplingType) &&
             romOptions.offsetType == interpolateOffset)
     {
-        // The bases absorb the window offsets of every training parameter.
+        // The CEQP bases absorb the window offsets of every training
+        // parameter.
         // Restore rebuilds them, so it also needs their number.
         romOptions.numOfflineParameters =
             CountOfflineParameters(offlineParam_outputPath);
@@ -1279,7 +1281,7 @@ int main(int argc, char *argv[])
     if (romOptions.projectInit)
     {
         // Project the initial state of the online parameter on the window
-        // 0 basis.
+        // 0 basis, and combine the training offsets if interpolated.
         // The bases and the rule of the preprocessing stage are reused, so
         // they must not depend on the online parameter.
         onlinePreprocessTimer.Start();
@@ -1289,8 +1291,9 @@ int main(int argc, char *argv[])
         SetWindowParameters(twparam, romOptions);
         basis[0] = new ROM_Basis(romOptions, MPI_COMM_WORLD, sFactorX,
                                  sFactorV);
-        MFEM_VERIFY(basis[0]->AbsorbOffset(),
-                    "-romhrproj requires absorbed window offsets.");
+        MFEM_VERIFY(basis[0]->AbsorbOffset() || basis[0]->CombineOffset(),
+                    "-romhrproj requires EQP with absorbed or interpolated "
+                    "window offsets.");
 
         romS.SetSize(basis[0]->SolutionSize());
         basis[0]->ProjectFOMtoROM(*S, romS);
@@ -1302,6 +1305,20 @@ int main(int argc, char *argv[])
                                        "/ROMsol/romS_0");
             outfile_romS.precision(16);
             romS.Print(outfile_romS, 1);
+        }
+
+        if (basis[0]->CombineOffset())
+        {
+            basis[0]->CombineParamOffsetData(0);
+            for (int w=1; w<numWindows; ++w)
+            {
+                // The constructor interpolates the full window offsets.
+                romOptions.window = w;
+                SetWindowParameters(twparam, romOptions);
+                ROM_Basis basis_w(romOptions, MPI_COMM_WORLD, sFactorX,
+                                  sFactorV);
+                basis_w.CombineParamOffsetData(w);
+            }
         }
 
         onlinePreprocessTimer.Stop();
@@ -1354,6 +1371,9 @@ int main(int argc, char *argv[])
         if (romOptions.hyperreduce_prep)
         {
             const bool skipW0 = 0 < nnlsWindow0;
+            const int nparam = romOptions.numOfflineParameters;
+            if (!skipW0 && basis[0]->CombineOffset())
+                basis[0]->WriteParamOffsetData(nparam, 0);
             if (myid == 0 && !skipW0)
             {
                 cout << "Writing SP files for window: 0" << endl;
@@ -1366,6 +1386,9 @@ int main(int argc, char *argv[])
 
                 basis[curr_window]->Init(romOptions, *S);
                 basis[curr_window]->computeWindowProjection(*basis[curr_window - 1], romOptions, curr_window);
+                if (basis[curr_window]->CombineOffset())
+                    basis[curr_window]->WriteParamOffsetData(nparam,
+                            curr_window);
                 if (myid == 0)
                 {
                     cout << "Writing SP files for window: " << curr_window << endl;

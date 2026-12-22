@@ -718,6 +718,10 @@ ROM_Basis::ROM_Basis(ROM_Options const& input, MPI_Comm comm_, const double sFac
                    && !input.useOffset
                    && (input.offsetType == saveLoadOffset
                        || input.offsetType == interpolateOffset)),
+      combineOffset((input.hyperreductionSamplingType == eqp)
+                    && input.useOffset
+                    && input.offsetType == interpolateOffset
+                    && input.spaceTimeMethod == no_space_time),
       hyperreduce(input.hyperreduce), hyperreduce_prep(input.hyperreduce_prep),
       useGramSchmidt(input.GramSchmidt), lhoper(input.FOMoper),
       RK2AvgFormulation(input.RK2AvgSolver), basename(*input.basename), initSamples_basename(input.initSamples_basename),
@@ -960,9 +964,9 @@ void ROM_Basis::ProjectFromPreviousWindow(ROM_Options const& input, Vector& romS
         BtInitDiffV = new CAROM::Vector(rdimv, false);
         BtInitDiffE = new CAROM::Vector(rdime, false);
 
-        BtInitDiffX->read(basename + "/" + "BtInitDiffX" + "_" + to_string(window));
-        BtInitDiffV->read(basename + "/" + "BtInitDiffV" + "_" + to_string(window));
-        BtInitDiffE->read(basename + "/" + "BtInitDiffE" + "_" + to_string(window));
+        BtInitDiffX->read(testing_parameter_basename + "/" + "BtInitDiffX" + "_" + to_string(window));
+        BtInitDiffV->read(testing_parameter_basename + "/" + "BtInitDiffV" + "_" + to_string(window));
+        BtInitDiffE->read(testing_parameter_basename + "/" + "BtInitDiffE" + "_" + to_string(window));
 
         romS_X += *BtInitDiffX;
         romS_V += *BtInitDiffV;
@@ -1031,41 +1035,50 @@ void ROM_Basis::Init(ROM_Options const& input, Vector const& S)
     if ((offsetInit || spaceTime) && hyperreduce_prep)
     {
         // Compute and save offset restricted on sample mesh in the online hyperreduction preparation phase for all windows
-        CAROM::Matrix FOMX0(tH1size, 2, true);
+        GatherOffsetsSP(*initX, *initV, *initE, initXsp, initVsp, initEsp);
+    }
+}
 
-        for (int i=0; i<tH1size; ++i)
+void ROM_Basis::GatherOffsetsSP(CAROM::Vector const& osX,
+                                CAROM::Vector const& osV,
+                                CAROM::Vector const& osE,
+                                CAROM::Vector *&Xsp, CAROM::Vector *&Vsp,
+                                CAROM::Vector *&Esp) const
+{
+    CAROM::Matrix FOMX0(tH1size, 2, true);
+
+    for (int i=0; i<tH1size; ++i)
+    {
+        FOMX0(i,0) = osX(i);
+        FOMX0(i,1) = osV(i);
+    }
+
+    CAROM::Matrix FOME0(tL2size, 1, true);
+
+    for (int i=0; i<tL2size; ++i)
+    {
+        FOME0(i,0) = osE(i);
+    }
+
+    CAROM::Matrix spX0mat(rank == 0 ? size_H1_sp : 1, 2, false);
+    CAROM::Matrix spE0mat(rank == 0 ? size_L2_sp : 1, 1, false);
+
+    smm->GatherDistributedMatrixRows("X", FOMX0, 2, spX0mat);
+    smm->GatherDistributedMatrixRows("E", FOME0, 1, spE0mat);
+
+    if (rank == 0)
+    {
+        Xsp = new CAROM::Vector(size_H1_sp, false);
+        Vsp = new CAROM::Vector(size_H1_sp, false);
+        Esp = new CAROM::Vector(size_L2_sp, false);
+        for (int i=0; i<size_H1_sp; ++i)
         {
-            FOMX0(i,0) = (*initX)(i);
-            FOMX0(i,1) = (*initV)(i);
+            (*Xsp)(i) = spX0mat(i,0);
+            (*Vsp)(i) = spX0mat(i,1);
         }
-
-        CAROM::Matrix FOME0(tL2size, 1, true);
-
-        for (int i=0; i<tL2size; ++i)
+        for (int i=0; i<size_L2_sp; ++i)
         {
-            FOME0(i,0) = (*initE)(i);
-        }
-
-        CAROM::Matrix spX0mat(rank == 0 ? size_H1_sp : 1, 2, false);
-        CAROM::Matrix spE0mat(rank == 0 ? size_L2_sp : 1, 1, false);
-
-        smm->GatherDistributedMatrixRows("X", FOMX0, 2, spX0mat);
-        smm->GatherDistributedMatrixRows("E", FOME0, 1, spE0mat);
-
-        if (rank == 0)
-        {
-            initXsp = new CAROM::Vector(size_H1_sp, false);
-            initVsp = new CAROM::Vector(size_H1_sp, false);
-            initEsp = new CAROM::Vector(size_L2_sp, false);
-            for (int i=0; i<size_H1_sp; ++i)
-            {
-                (*initXsp)(i) = spX0mat(i,0);
-                (*initVsp)(i) = spX0mat(i,1);
-            }
-            for (int i=0; i<size_L2_sp; ++i)
-            {
-                (*initEsp)(i) = spE0mat(i,0);
-            }
+            (*Esp)(i) = spE0mat(i,0);
         }
     }
 }
@@ -1362,13 +1375,116 @@ void ROM_Basis::ReadParamOffsets(const int paramID, const int window,
                                  CAROM::Vector& osE) const
 {
     // Window 0 offsets are written offline, the others by the merge.
-    const std::string path_init = basename + "/ROMoffset" +
-                                  basisIdentifier + "/param" +
-                                  std::to_string(paramID) + "_init";
+    const std::string path_init = GetParamOffsetPath(paramID) + "init";
 
     osX.read(path_init + "X" + std::to_string(window));
     osV.read(path_init + "V" + std::to_string(window));
     osE.read(path_init + "E" + std::to_string(window));
+}
+
+std::string ROM_Basis::GetParamOffsetPath(const int paramID) const
+{
+    return basename + "/ROMoffset" + basisIdentifier + "/param" +
+           std::to_string(paramID) + "_";
+}
+
+void ROM_Basis::WriteParamOffsetData(const int nparam,
+                                     const int window) const
+{
+    // These quantities are linear in the window offsets.
+    // Those of the online parameter are therefore the same combination of
+    // the training parameters' quantities as its offsets are of theirs.
+    MFEM_VERIFY(combineOffset, "");
+
+    const std::string w = std::to_string(window);
+
+    CAROM::Vector osX(tH1size, true);
+    CAROM::Vector osV(tH1size, true);
+    CAROM::Vector osE(tL2size, true);
+    CAROM::Vector prevX(tH1size, true);
+    CAROM::Vector prevV(tH1size, true);
+    CAROM::Vector prevE(tL2size, true);
+
+    for (int p=0; p<nparam; ++p)
+    {
+        const std::string path = GetParamOffsetPath(p);
+        ReadParamOffsets(p, window, osX, osV, osE);
+
+        std::unique_ptr<CAROM::Vector> BXtV0 = basisX->transposeMult(osV);
+        BXtV0->write(path + "BXt_initV" + w);
+
+        CAROM::Vector *Xsp = NULL;
+        CAROM::Vector *Vsp = NULL;
+        CAROM::Vector *Esp = NULL;
+        GatherOffsetsSP(osX, osV, osE, Xsp, Vsp, Esp);
+        if (rank == 0)
+        {
+            Xsp->write(path + "initXsp_" + w);
+            Vsp->write(path + "initVsp_" + w);
+            Esp->write(path + "initEsp_" + w);
+        }
+        delete Xsp;
+        delete Vsp;
+        delete Esp;
+
+        if (window > 0)
+        {
+            ReadParamOffsets(p, window - 1, prevX, prevV, prevE);
+            WriteOffsetDiff(prevX, prevV, prevE, osX, osV, osE, path, window);
+        }
+    }
+}
+
+void ROM_Basis::CombineParamVectors(std::string const& name,
+                                    std::string const& outfile) const
+{
+    CAROM::Vector sum(1, false);
+    CAROM::Vector vp(1, false);
+
+    for (int param=0; param<paramID_list.size(); ++param)
+    {
+        vp.read(GetParamOffsetPath(paramID_list[param]) + name);
+        if (param == 0)
+        {
+            sum.setSize(vp.dim());
+            for (int i=0; i<sum.dim(); ++i)
+                sum(i) = 0.0;
+        }
+        MFEM_VERIFY(vp.dim() == sum.dim(), "");
+
+        for (int i=0; i<sum.dim(); ++i)
+            sum(i) += coeff_list[param] * vp(i);
+    }
+
+    sum.write(outfile);
+}
+
+void ROM_Basis::CombineParamOffsetData(const int window) const
+{
+    // The weights were set by InterpolateOffsets.
+    MFEM_VERIFY(combineOffset && paramID_list.size() > 0, "");
+
+    const std::string w = std::to_string(window);
+    const std::string path = testing_parameter_basename + "/";
+
+    CombineParamVectors("BXt_initV" + w, path + "ROMoffset" +
+                        basisIdentifier + "/BXt_initV" + w);
+
+    for (std::string var : {"X", "V", "E"})
+    {
+        if (window > 0)
+        {
+            const std::string diff = "BtInitDiff" + var + "_" + w;
+            CombineParamVectors(diff, path + diff);
+        }
+
+        // The sample mesh lives on rank 0.
+        if (rank == 0)
+        {
+            const std::string init = "init" + var + "sp_" + w;
+            CombineParamVectors(init, path + init);
+        }
+    }
 }
 
 void ROM_Basis::SetupHyperreduction(ParFiniteElementSpace *H1FESpace,
@@ -3251,25 +3367,39 @@ void ROM_Basis::computeWindowProjection(const ROM_Basis& basisPrev, ROM_Options 
         // to stay consistent with the mass-weighted BwinV/BwinE above.
         // CEQP currently uses the useInitialState offset, so this branch
         // is not yet exercised; revisit with general offset handling.
-        CAROM::Vector dX(tH1size, true);
-        CAROM::Vector dE(tL2size, true);
-
-        CAROM::Vector Btd(basisX->numColumns(), false);
-
-        basisPrev.initX->minus(*initX, dX);  // dX = basisPrev.initX - initX
-        basisX->transposeMult(dX, Btd);
-        Btd.write(basename + "/" + "BtInitDiffX" + "_" + to_string(window));
-
-        Btd.setSize(basisV->numColumns());
-        basisPrev.initV->minus(*initV, dX);  // dX = basisPrev.initV - initV
-        basisV->transposeMult(dX, Btd);
-        Btd.write(basename + "/" + "BtInitDiffV" + "_" + to_string(window));
-
-        Btd.setSize(basisE->numColumns());
-        basisPrev.initE->minus(*initE, dE);  // dE = basisPrev.initE - initE
-        basisE->transposeMult(dE, Btd);
-        Btd.write(basename + "/" + "BtInitDiffE" + "_" + to_string(window));
+        WriteOffsetDiff(*basisPrev.initX, *basisPrev.initV, *basisPrev.initE,
+                        *initX, *initV, *initE,
+                        testing_parameter_basename + "/", window);
     }
+}
+
+void ROM_Basis::WriteOffsetDiff(CAROM::Vector const& prevX,
+                                CAROM::Vector const& prevV,
+                                CAROM::Vector const& prevE,
+                                CAROM::Vector const& osX,
+                                CAROM::Vector const& osV,
+                                CAROM::Vector const& osE,
+                                std::string const& path,
+                                const int window) const
+{
+    CAROM::Vector dX(tH1size, true);
+    CAROM::Vector dE(tL2size, true);
+
+    CAROM::Vector Btd(basisX->numColumns(), false);
+
+    prevX.minus(osX, dX);  // dX = prevX - osX
+    basisX->transposeMult(dX, Btd);
+    Btd.write(path + "BtInitDiffX" + "_" + to_string(window));
+
+    Btd.setSize(basisV->numColumns());
+    prevV.minus(osV, dX);  // dX = prevV - osV
+    basisV->transposeMult(dX, Btd);
+    Btd.write(path + "BtInitDiffV" + "_" + to_string(window));
+
+    Btd.setSize(basisE->numColumns());
+    prevE.minus(osE, dE);  // dE = prevE - osE
+    basisE->transposeMult(dE, Btd);
+    Btd.write(path + "BtInitDiffE" + "_" + to_string(window));
 }
 
 void ROM_Basis::writeSP(ROM_Options const& input, const int window) const

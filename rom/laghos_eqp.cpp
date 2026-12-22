@@ -388,7 +388,7 @@ void ROM_Basis::SetupEQP_Force(std::vector<const CAROM::Matrix*> snapX,
     // Write elems to file
     if (rank == 0)
     {
-        std::ofstream outfile(GetTestingParameterBasename() + "/nnlsElems"
+        std::ofstream outfile(GetRuleBasename() + "/nnlsElems"
                               + std::to_string(input.window));
         for (auto e : globalElems)
             outfile << e << endl;
@@ -440,12 +440,12 @@ void ROM_Basis::SetupEQP_Force(std::vector<const CAROM::Matrix*> snapX,
     }
 
     ExtractMatrixElementRowsAndWrite(elems, input.H1FESpace, Wmat,
-        GetTestingParameterBasename() + "/WelemsV"
+        GetRuleBasename() + "/WelemsV"
         + std::to_string(input.window),
         input.rank, input.nprocs);
 
     ExtractMatrixElementRowsAndWrite(elems, input.L2FESpace, Wmat_E,
-        GetTestingParameterBasename() + "/WelemsE"
+        GetRuleBasename() + "/WelemsE"
         + std::to_string(input.window),
         input.rank, input.nprocs);
 }
@@ -764,7 +764,7 @@ void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
 
         const std::string varName = equationE ? "E" : "V";
         WriteSolutionNNLS(globalIndices, globalSol,
-                          GetTestingParameterBasename() + "/nnls"
+                          GetRuleBasename() + "/nnls"
                           + varName + std::to_string(input.window));
     }
 }

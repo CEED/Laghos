@@ -256,7 +256,8 @@ struct ROM_Options
 
     bool hyperreduce = false; // whether to use hyperreduction on ROM online phase
     bool hyperreduce_prep = false; // whether to do hyperreduction pre-processing on ROM online phase
-    // whether to only project the initial state on ROM online phase
+    // whether to only do the online parameter dependent part of the
+    // hyperreduction pre-processing on ROM online phase
     bool projectInit = false;
     bool GramSchmidt = true; // whether to use Gram-Schmidt with respect to mass matrices
     bool RK2AvgSolver = false; // true if RK2Avg solver is used for time integration
@@ -884,6 +885,14 @@ public:
     // The result is saved for the restore phase.
     void InterpolateOffsets(ROM_Options const& input, const int window);
 
+    // Save the reduced and sample mesh quantities derived from the window
+    // offsets of each training parameter (combineOffset only).
+    void WriteParamOffsetData(const int nparam, const int window) const;
+
+    // Combine the quantities saved by WriteParamOffsetData with the
+    // interpolation weights, and save them for the online parameter.
+    void CombineParamOffsetData(const int window) const;
+
     // Mass-induced modified Gram-Schmidt (var: 0 position Euclidean,
     // 1 velocity, 2 energy), orthonormalizing basisMat columns so that
     // basisMat^T M basisMat = I (M = identity for the Euclidean case).
@@ -992,6 +1001,10 @@ public:
         return absorbOffset;
     }
 
+    bool CombineOffset() const {
+        return combineOffset;
+    }
+
     int GetDimFv() const {
         return rdimfv;
     }
@@ -1006,11 +1019,12 @@ public:
     }
 
     // Directory of the EQP rule files.
-    // With absorbed training offsets the rule does not depend on the
-    // online parameter, so its files are shared.
+    // With per-parameter training offsets the rule does not depend on
+    // the online parameter, so its files are shared.
     string GetRuleBasename() const
     {
-        return (absorbOffset && offsetType == interpolateOffset) ?
+        return ((absorbOffset || combineOffset)
+                && offsetType == interpolateOffset) ?
                basename : testing_parameter_basename;
     }
 
@@ -1059,6 +1073,9 @@ private:
     // True when the energy-conserving EQP runs offset-free with
     // window-dependent offsets absorbed as extra basis columns.
     const bool absorbOffset;
+    // True when the basic EQP uses the training parameters' window
+    // offsets, combined with interpolation weights.
+    const bool combineOffset;
     const bool use_sns;
     hydrodynamics::LagrangianHydroOperator *lhoper; // for SNS
     const bool useGramSchmidt;
@@ -1186,6 +1203,29 @@ private:
     void ReadParamOffsets(const int paramID, const int window,
                           CAROM::Vector& osX, CAROM::Vector& osV,
                           CAROM::Vector& osE) const;
+
+    // Path prefix of the files of training parameter paramID.
+    std::string GetParamOffsetPath(const int paramID) const;
+
+    // Restrict offsets to the sample mesh, allocating Xsp, Vsp, Esp on
+    // rank 0.
+    void GatherOffsetsSP(CAROM::Vector const& osX, CAROM::Vector const& osV,
+                         CAROM::Vector const& osE, CAROM::Vector *&Xsp,
+                         CAROM::Vector *&Vsp, CAROM::Vector *&Esp) const;
+
+    // Write the projections of the offset differences between the previous
+    // and the current window.
+    void WriteOffsetDiff(CAROM::Vector const& prevX,
+                         CAROM::Vector const& prevV,
+                         CAROM::Vector const& prevE,
+                         CAROM::Vector const& osX, CAROM::Vector const& osV,
+                         CAROM::Vector const& osE, std::string const& path,
+                         const int window) const;
+
+    // Combine the vectors "name" of all training parameters with the
+    // interpolation weights, and write the result to outfile.
+    void CombineParamVectors(std::string const& name,
+                             std::string const& outfile) const;
 
     void SetupEQP_Force(std::vector<const CAROM::Matrix*> snapX,
                         std::vector<const CAROM::Matrix*> snapV,

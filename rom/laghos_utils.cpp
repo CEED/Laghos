@@ -219,7 +219,8 @@ void VerifyOnlyBlastEnergyVaries(ROM_Options const& romOptions,
         // The record keeps 6 significant digits.
         MFEM_VERIFY(fabs(drho) <= 1.0e-5 * fabs(romOptions.rhoFactor) &&
                     fabs(daf) <= 1.0e-5 * fabs(romOptions.atwoodFactor),
-                    "Absorbed training offsets support only varying -bef.");
+                    "An EQP rule shared by all online parameters supports "
+                    "only varying -bef.");
     }
 }
 
