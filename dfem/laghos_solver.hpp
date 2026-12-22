@@ -466,6 +466,10 @@ public:
 
 private:
    Vector y, k, z;
+   void ReplayWithStages(hydrodynamics::DifferentiableHydroModel &model,
+                         const hydrodynamics::AdjointState &state, real_t dt,
+                         hydrodynamics::AdjointState &next,
+                         std::array<hydrodynamics::AdjointState, 4> *stages) const;
 
 public:
    void Init(TimeDependentOperator &tdop) override;

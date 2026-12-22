@@ -540,221 +540,6 @@ public:
       SourceVjp(state, energy_lambda, state_lambda);
    }
 
-   void RK2AvgStep(const HydroState &state, real_t dt,
-                   RK2AvgStepData &step, HydroState &next) const
-   {
-      const real_t half_dt = 0.5 * dt;
-      Copy(state, step.state);
-
-      Vector acceleration1(H1.GetTrueVSize());
-      Vector energy_rate1(L2.GetTrueVSize());
-      VelocityRate(state, acceleration1);
-      add(state.v, half_dt, acceleration1, step.velocity_stage1);
-      EnergyRate(state, step.velocity_stage1, energy_rate1);
-      add(state.x, half_dt, step.velocity_stage1, step.midpoint.x);
-      add(state.v, half_dt, acceleration1, step.midpoint.v);
-      add(state.e, half_dt, energy_rate1, step.midpoint.e);
-
-      Vector acceleration2(H1.GetTrueVSize());
-      Vector energy_rate2(L2.GetTrueVSize());
-      VelocityRate(step.midpoint, acceleration2);
-      add(state.v, half_dt, acceleration2, step.velocity_stage2);
-      EnergyRate(step.midpoint, step.velocity_stage2, energy_rate2);
-      add(state.x, dt, step.velocity_stage2, next.x);
-      add(state.v, dt, acceleration2, next.v);
-      add(state.e, dt, energy_rate2, next.e);
-   }
-
-   void RK2AvgJvp(const RK2AvgStepData &step,
-                  const HydroState &direction, real_t dt,
-                  HydroState &direction_next) const
-   {
-      const real_t half_dt = 0.5 * dt;
-      Vector acceleration1_direction(H1.GetTrueVSize());
-      Vector velocity1_direction(H1.GetTrueVSize());
-      Vector energy1_direction(L2.GetTrueVSize());
-      VelocityJvp(step.state, direction, acceleration1_direction);
-      add(direction.v, half_dt, acceleration1_direction,
-          velocity1_direction);
-      EnergyJvp(step.state, step.velocity_stage1, direction,
-                velocity1_direction, energy1_direction);
-
-      HydroState midpoint_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      add(direction.x, half_dt, velocity1_direction, midpoint_direction.x);
-      add(direction.v, half_dt, acceleration1_direction,
-          midpoint_direction.v);
-      add(direction.e, half_dt, energy1_direction, midpoint_direction.e);
-
-      Vector acceleration2_direction(H1.GetTrueVSize());
-      Vector velocity2_direction(H1.GetTrueVSize());
-      Vector energy2_direction(L2.GetTrueVSize());
-      VelocityJvp(step.midpoint, midpoint_direction,
-                  acceleration2_direction);
-      add(direction.v, half_dt, acceleration2_direction,
-          velocity2_direction);
-      EnergyJvp(step.midpoint, step.velocity_stage2, midpoint_direction,
-                velocity2_direction, energy2_direction);
-
-      add(direction.x, dt, velocity2_direction, direction_next.x);
-      add(direction.v, dt, acceleration2_direction, direction_next.v);
-      add(direction.e, dt, energy2_direction, direction_next.e);
-   }
-
-   /// Backpropagate lambda_next through one complete RK2Avg step.
-   void ComputeLambda(const RK2AvgStepData &step,
-                      const HydroState &lambda_next, real_t dt,
-                      HydroState &lambda) const
-   {
-      const real_t half_dt = 0.5 * dt;
-      Copy(lambda_next, lambda);
-
-      Vector velocity2_lambda(lambda_next.x);
-      velocity2_lambda *= dt;
-      Vector acceleration2_lambda(lambda_next.v);
-      acceleration2_lambda *= dt;
-      Vector energy2_lambda(lambda_next.e);
-      energy2_lambda *= dt;
-
-      HydroState midpoint_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      midpoint_lambda.x = 0.0;
-      midpoint_lambda.v = 0.0;
-      midpoint_lambda.e = 0.0;
-      EnergyVjp(step.midpoint, step.velocity_stage2, energy2_lambda,
-                midpoint_lambda, velocity2_lambda);
-      lambda.v += velocity2_lambda;
-      acceleration2_lambda.Add(half_dt, velocity2_lambda);
-      VelocityVjp(step.midpoint, acceleration2_lambda, midpoint_lambda);
-      midpoint_lambda.v.SetSubVector(essential_velocity_tdofs, 0.0);
-
-      AddInPlace(lambda, 1.0, midpoint_lambda);
-      Vector velocity1_lambda(midpoint_lambda.x);
-      velocity1_lambda *= half_dt;
-      Vector acceleration1_lambda(midpoint_lambda.v);
-      acceleration1_lambda *= half_dt;
-      Vector energy1_lambda(midpoint_lambda.e);
-      energy1_lambda *= half_dt;
-
-      EnergyVjp(step.state, step.velocity_stage1, energy1_lambda,
-                lambda, velocity1_lambda);
-      lambda.v += velocity1_lambda;
-      acceleration1_lambda.Add(half_dt, velocity1_lambda);
-      VelocityVjp(step.state, acceleration1_lambda, lambda);
-      lambda.v.SetSubVector(essential_velocity_tdofs, 0.0);
-   }
-
-   void RK4Step(const HydroState &state, real_t dt,
-                RK4StepData &step, HydroState &next) const
-   {
-      const real_t half_dt = 0.5 * dt;
-      Copy(state, step.stage1);
-
-      HydroState rate1(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate2(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate3(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate4(H1.GetTrueVSize(), L2.GetTrueVSize());
-      Rhs(step.stage1, rate1);
-      Add(state, half_dt, rate1, step.stage2);
-      Rhs(step.stage2, rate2);
-      Add(state, half_dt, rate2, step.stage3);
-      Rhs(step.stage3, rate3);
-      Add(state, dt, rate3, step.stage4);
-      Rhs(step.stage4, rate4);
-
-      Copy(state, next);
-      AddInPlace(next, dt / 6.0, rate1);
-      AddInPlace(next, dt / 3.0, rate2);
-      AddInPlace(next, dt / 3.0, rate3);
-      AddInPlace(next, dt / 6.0, rate4);
-   }
-
-   void RK4Jvp(const RK4StepData &step, const HydroState &direction,
-               real_t dt, HydroState &direction_next) const
-   {
-      const real_t half_dt = 0.5 * dt;
-      HydroState rate1_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate2_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate3_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate4_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState stage2_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState stage3_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState stage4_direction(H1.GetTrueVSize(), L2.GetTrueVSize());
-
-      RhsJvp(step.stage1, direction, rate1_direction);
-      Add(direction, half_dt, rate1_direction, stage2_direction);
-      RhsJvp(step.stage2, stage2_direction, rate2_direction);
-      Add(direction, half_dt, rate2_direction, stage3_direction);
-      RhsJvp(step.stage3, stage3_direction, rate3_direction);
-      Add(direction, dt, rate3_direction, stage4_direction);
-      RhsJvp(step.stage4, stage4_direction, rate4_direction);
-
-      Copy(direction, direction_next);
-      AddInPlace(direction_next, dt / 6.0, rate1_direction);
-      AddInPlace(direction_next, dt / 3.0, rate2_direction);
-      AddInPlace(direction_next, dt / 3.0, rate3_direction);
-      AddInPlace(direction_next, dt / 6.0, rate4_direction);
-   }
-
-   /// Backpropagate through one classical RK4 step. When supplied, the four
-   /// running gradients are evaluated at the RK stages and are incorporated
-   /// with the RK4 quadrature weights.
-   void ComputeRK4Lambda(const RK4StepData &step,
-                         const HydroState &lambda_next, real_t dt,
-                         const std::vector<HydroState> *running_gradients,
-                         HydroState &lambda) const
-   {
-      const real_t half_dt = 0.5 * dt;
-      Copy(lambda_next, lambda);
-
-      HydroState rate1_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate2_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate3_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState rate4_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      ScaleCopy(dt / 6.0, lambda_next, rate1_lambda);
-      ScaleCopy(dt / 3.0, lambda_next, rate2_lambda);
-      ScaleCopy(dt / 3.0, lambda_next, rate3_lambda);
-      ScaleCopy(dt / 6.0, lambda_next, rate4_lambda);
-
-      HydroState stage1_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState stage2_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState stage3_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      HydroState stage4_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      if (running_gradients)
-      {
-         ScaleCopy(dt / 6.0, (*running_gradients)[0], stage1_lambda);
-         ScaleCopy(dt / 3.0, (*running_gradients)[1], stage2_lambda);
-         ScaleCopy(dt / 3.0, (*running_gradients)[2], stage3_lambda);
-         ScaleCopy(dt / 6.0, (*running_gradients)[3], stage4_lambda);
-      }
-      else
-      {
-         SetZero(stage1_lambda);
-         SetZero(stage2_lambda);
-         SetZero(stage3_lambda);
-         SetZero(stage4_lambda);
-      }
-
-      HydroState rhs_lambda(H1.GetTrueVSize(), L2.GetTrueVSize());
-      RhsVjp(step.stage4, rate4_lambda, rhs_lambda);
-      AddInPlace(stage4_lambda, 1.0, rhs_lambda);
-      AddInPlace(lambda, 1.0, stage4_lambda);
-      AddInPlace(rate3_lambda, dt, stage4_lambda);
-
-      RhsVjp(step.stage3, rate3_lambda, rhs_lambda);
-      AddInPlace(stage3_lambda, 1.0, rhs_lambda);
-      AddInPlace(lambda, 1.0, stage3_lambda);
-      AddInPlace(rate2_lambda, half_dt, stage3_lambda);
-
-      RhsVjp(step.stage2, rate2_lambda, rhs_lambda);
-      AddInPlace(stage2_lambda, 1.0, rhs_lambda);
-      AddInPlace(lambda, 1.0, stage2_lambda);
-      AddInPlace(rate1_lambda, half_dt, stage2_lambda);
-
-      RhsVjp(step.stage1, rate1_lambda, rhs_lambda);
-      AddInPlace(stage1_lambda, 1.0, rhs_lambda);
-      AddInPlace(lambda, 1.0, stage1_lambda);
-      lambda.v.SetSubVector(essential_velocity_tdofs, 0.0);
-   }
-
    real_t Objective(const HydroState &state) const
    {
       MultiVector inputs = ObjectiveInputFields(state);
@@ -788,113 +573,6 @@ public:
       state.v.SetSubVector(essential_velocity_tdofs, 0.0);
    }
 
-   void ForwardTrajectory(const HydroState &initial,
-                          const std::vector<real_t> &step_sizes,
-                          std::vector<HydroState> &states,
-                          std::vector<RK2AvgStepData> &steps) const
-   {
-      const int num_steps = static_cast<int>(step_sizes.size());
-      MFEM_VERIFY(num_steps > 0, "number of time steps must be positive");
-      states.clear();
-      states.reserve(num_steps + 1);
-      steps.clear();
-      steps.reserve(num_steps);
-      for (int n = 0; n <= num_steps; n++)
-      {
-         states.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
-      }
-      for (int n = 0; n < num_steps; n++)
-      {
-         steps.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
-      }
-      Copy(initial, states[0]);
-
-      for (int n = 0; n < num_steps; n++)
-      {
-         MFEM_VERIFY(step_sizes[n] > 0.0,
-                     "RK2Avg time steps must be positive");
-         RK2AvgStep(states[n], step_sizes[n], steps[n], states[n + 1]);
-      }
-   }
-
-   void ForwardRK4Trajectory(const HydroState &initial,
-                             const std::vector<real_t> &step_sizes,
-                             std::vector<HydroState> &states,
-                             std::vector<RK4StepData> &steps) const
-   {
-      const int num_steps = static_cast<int>(step_sizes.size());
-      MFEM_VERIFY(num_steps > 0, "number of time steps must be positive");
-      states.clear();
-      states.reserve(num_steps + 1);
-      steps.clear();
-      steps.reserve(num_steps);
-      for (int n = 0; n <= num_steps; n++)
-      {
-         states.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
-      }
-      for (int n = 0; n < num_steps; n++)
-      {
-         steps.emplace_back(H1.GetTrueVSize(), L2.GetTrueVSize());
-      }
-      Copy(initial, states[0]);
-      for (int n = 0; n < num_steps; n++)
-      {
-         MFEM_VERIFY(step_sizes[n] > 0.0,
-                     "RK4 time steps must be positive");
-         RK4Step(states[n], step_sizes[n], steps[n], states[n + 1]);
-      }
-   }
-
-   real_t RK4TrajectoryObjective(const HydroState &initial,
-                                 const std::vector<real_t> &step_sizes) const
-   {
-      std::vector<HydroState> states;
-      std::vector<RK4StepData> steps;
-      ForwardRK4Trajectory(initial, step_sizes, states, steps);
-      return Objective(states.back());
-   }
-
-   real_t RK4TrajectoryObjectiveWithRunning(const HydroState &initial,
-                                             const std::vector<real_t> &step_sizes) const
-   {
-      std::vector<HydroState> states;
-      std::vector<RK4StepData> steps;
-      ForwardRK4Trajectory(initial, step_sizes, states, steps);
-      real_t value = Objective(states.back());
-      for (int n = 0; n < static_cast<int>(steps.size()); n++)
-      {
-         const RK4StepData &step = steps[n];
-         value += step_sizes[n] * (Objective(step.stage1) / 6.0 +
-                                   Objective(step.stage2) / 3.0 +
-                                   Objective(step.stage3) / 3.0 +
-                                   Objective(step.stage4) / 6.0);
-      }
-      return value;
-   }
-
-   real_t TrajectoryObjective(const HydroState &initial,
-                              const std::vector<real_t> &step_sizes) const
-   {
-      std::vector<HydroState> states;
-      std::vector<RK2AvgStepData> steps;
-      ForwardTrajectory(initial, step_sizes, states, steps);
-      return Objective(states.back());
-   }
-
-   real_t TrajectoryObjectiveWithRunning(const HydroState &initial,
-                                         const std::vector<real_t> &step_sizes) const
-   {
-      std::vector<HydroState> states;
-      std::vector<RK2AvgStepData> steps;
-      ForwardTrajectory(initial, step_sizes, states, steps);
-      real_t value = Objective(states.back());
-      for (int n = 0; n < static_cast<int>(step_sizes.size()); n++)
-      {
-         value += 0.5 * step_sizes[n] *
-                  (Objective(states[n]) + Objective(states[n + 1]));
-      }
-      return value;
-   }
 };
 
 namespace
@@ -1116,7 +794,26 @@ void RK2AvgSolver::Replay(hydrodynamics::DifferentiableHydroModel &model,
                           hydrodynamics::AdjointState &next) const
 {
    hydrodynamics::RK2AvgStepData step(state.x.Size(), state.e.Size());
-   model.RK2AvgStep(state, dt, step, next);
+   const real_t half_dt = 0.5 * dt;
+   hydrodynamics::Copy(state, step.state);
+
+   Vector acceleration1(state.x.Size());
+   Vector energy_rate1(state.e.Size());
+   model.VelocityRate(state, acceleration1);
+   add(state.v, half_dt, acceleration1, step.velocity_stage1);
+   model.EnergyRate(state, step.velocity_stage1, energy_rate1);
+   add(state.x, half_dt, step.velocity_stage1, step.midpoint.x);
+   add(state.v, half_dt, acceleration1, step.midpoint.v);
+   add(state.e, half_dt, energy_rate1, step.midpoint.e);
+
+   Vector acceleration2(state.x.Size());
+   Vector energy_rate2(state.e.Size());
+   model.VelocityRate(step.midpoint, acceleration2);
+   add(state.v, half_dt, acceleration2, step.velocity_stage2);
+   model.EnergyRate(step.midpoint, step.velocity_stage2, energy_rate2);
+   add(state.x, dt, step.velocity_stage2, next.x);
+   add(state.v, dt, acceleration2, next.v);
+   add(state.e, dt, energy_rate2, next.e);
 }
 
 void RK2AvgSolver::PropagateTangent(const AdjointODESolver::StepData &base_step,
@@ -1126,7 +823,36 @@ void RK2AvgSolver::PropagateTangent(const AdjointODESolver::StepData &base_step,
 {
    const auto &local = dynamic_cast<const RK2AvgSolver::StepData &>(base_step);
    const auto step = ConvertRK2AvgStep(local, hydro_oper->H1, hydro_oper->L2);
-   model.RK2AvgJvp(step, direction, local.dt, direction_next);
+   const real_t dt = local.dt;
+   const real_t half_dt = 0.5 * dt;
+   Vector acceleration1_direction(direction.x.Size());
+   Vector velocity1_direction(direction.x.Size());
+   Vector energy1_direction(direction.e.Size());
+   model.VelocityJvp(step.state, direction, acceleration1_direction);
+   add(direction.v, half_dt, acceleration1_direction,
+       velocity1_direction);
+   model.EnergyJvp(step.state, step.velocity_stage1, direction,
+             velocity1_direction, energy1_direction);
+
+   hydrodynamics::AdjointState midpoint_direction(direction.x.Size(), direction.e.Size());
+   add(direction.x, half_dt, velocity1_direction, midpoint_direction.x);
+   add(direction.v, half_dt, acceleration1_direction,
+       midpoint_direction.v);
+   add(direction.e, half_dt, energy1_direction, midpoint_direction.e);
+
+   Vector acceleration2_direction(direction.x.Size());
+   Vector velocity2_direction(direction.x.Size());
+   Vector energy2_direction(direction.e.Size());
+   model.VelocityJvp(step.midpoint, midpoint_direction,
+               acceleration2_direction);
+   add(direction.v, half_dt, acceleration2_direction,
+       velocity2_direction);
+   model.EnergyJvp(step.midpoint, step.velocity_stage2, midpoint_direction,
+             velocity2_direction, energy2_direction);
+
+   add(direction.x, dt, velocity2_direction, direction_next.x);
+   add(direction.v, dt, acceleration2_direction, direction_next.v);
+   add(direction.e, dt, energy2_direction, direction_next.e);
 }
 
 void RK2AvgSolver::Backpropagate(const AdjointODESolver::StepData &base_step,
@@ -1153,7 +879,42 @@ void RK2AvgSolver::Backpropagate(const AdjointODESolver::StepData &base_step,
       hydrodynamics::AddInPlace(adjusted, 0.5 * local.dt, gradient);
    }
 
-   model.ComputeLambda(step, adjusted, local.dt, lambda);
+   const real_t dt = local.dt;
+   const real_t half_dt = 0.5 * dt;
+   hydrodynamics::Copy(adjusted, lambda);
+
+   Vector velocity2_lambda(adjusted.x);
+   velocity2_lambda *= dt;
+   Vector acceleration2_lambda(adjusted.v);
+   acceleration2_lambda *= dt;
+   Vector energy2_lambda(adjusted.e);
+   energy2_lambda *= dt;
+
+   hydrodynamics::AdjointState midpoint_lambda(adjusted.x.Size(), adjusted.e.Size());
+   midpoint_lambda.x = 0.0;
+   midpoint_lambda.v = 0.0;
+   midpoint_lambda.e = 0.0;
+   model.EnergyVjp(step.midpoint, step.velocity_stage2, energy2_lambda,
+             midpoint_lambda, velocity2_lambda);
+   lambda.v += velocity2_lambda;
+   acceleration2_lambda.Add(half_dt, velocity2_lambda);
+   model.VelocityVjp(step.midpoint, acceleration2_lambda, midpoint_lambda);
+   model.ConstrainVelocity(midpoint_lambda);
+
+   hydrodynamics::AddInPlace(lambda, 1.0, midpoint_lambda);
+   Vector velocity1_lambda(midpoint_lambda.x);
+   velocity1_lambda *= half_dt;
+   Vector acceleration1_lambda(midpoint_lambda.v);
+   acceleration1_lambda *= half_dt;
+   Vector energy1_lambda(midpoint_lambda.e);
+   energy1_lambda *= half_dt;
+
+   model.EnergyVjp(step.state, step.velocity_stage1, energy1_lambda,
+             lambda, velocity1_lambda);
+   lambda.v += velocity1_lambda;
+   acceleration1_lambda.Add(half_dt, velocity1_lambda);
+   model.VelocityVjp(step.state, acceleration1_lambda, lambda);
+   model.ConstrainVelocity(lambda);
    if (running_gradient)
    {
       hydrodynamics::AdjointState gradient(lambda_next.x.Size(),
@@ -1169,9 +930,59 @@ real_t RK2AvgSolver::TrajectoryObjective(hydrodynamics::DifferentiableHydroModel
                                          const std::vector<real_t> &step_sizes,
                                          bool include_running_objective) const
 {
-   return include_running_objective ?
-          model.TrajectoryObjectiveWithRunning(initial, step_sizes) :
-          model.TrajectoryObjective(initial, step_sizes);
+   MFEM_VERIFY(!step_sizes.empty(), "number of time steps must be positive");
+   hydrodynamics::AdjointState state(initial.x.Size(), initial.e.Size());
+   hydrodynamics::AdjointState next(initial.x.Size(), initial.e.Size());
+   hydrodynamics::Copy(initial, state);
+   real_t running_value = 0.0;
+   for (real_t dt : step_sizes)
+   {
+      MFEM_VERIFY(dt > 0.0, "RK2Avg time steps must be positive");
+      Replay(model, state, dt, next);
+      if (include_running_objective)
+      {
+         running_value += 0.5 * dt *
+                          (model.Objective(state) + model.Objective(next));
+      }
+      hydrodynamics::Copy(next, state);
+   }
+   return model.Objective(state) + running_value;
+}
+
+void AdjointRK4Solver::ReplayWithStages(
+   hydrodynamics::DifferentiableHydroModel &model,
+   const hydrodynamics::AdjointState &state, real_t dt,
+   hydrodynamics::AdjointState &next,
+   std::array<hydrodynamics::AdjointState, 4> *stages) const
+{
+   hydrodynamics::RK4StepData step(state.x.Size(), state.e.Size());
+   const real_t half_dt = 0.5 * dt;
+   hydrodynamics::Copy(state, step.stage1);
+
+   hydrodynamics::AdjointState rate1(state.x.Size(), state.e.Size());
+   hydrodynamics::AdjointState rate2(state.x.Size(), state.e.Size());
+   hydrodynamics::AdjointState rate3(state.x.Size(), state.e.Size());
+   hydrodynamics::AdjointState rate4(state.x.Size(), state.e.Size());
+   model.Rhs(step.stage1, rate1);
+   hydrodynamics::Add(state, half_dt, rate1, step.stage2);
+   model.Rhs(step.stage2, rate2);
+   hydrodynamics::Add(state, half_dt, rate2, step.stage3);
+   model.Rhs(step.stage3, rate3);
+   hydrodynamics::Add(state, dt, rate3, step.stage4);
+   model.Rhs(step.stage4, rate4);
+
+   hydrodynamics::Copy(state, next);
+   hydrodynamics::AddInPlace(next, dt / 6.0, rate1);
+   hydrodynamics::AddInPlace(next, dt / 3.0, rate2);
+   hydrodynamics::AddInPlace(next, dt / 3.0, rate3);
+   hydrodynamics::AddInPlace(next, dt / 6.0, rate4);
+   if (stages)
+   {
+      hydrodynamics::Copy(step.stage1, (*stages)[0]);
+      hydrodynamics::Copy(step.stage2, (*stages)[1]);
+      hydrodynamics::Copy(step.stage3, (*stages)[2]);
+      hydrodynamics::Copy(step.stage4, (*stages)[3]);
+   }
 }
 
 void AdjointRK4Solver::Replay(hydrodynamics::DifferentiableHydroModel &model,
@@ -1179,8 +990,7 @@ void AdjointRK4Solver::Replay(hydrodynamics::DifferentiableHydroModel &model,
                               real_t dt,
                               hydrodynamics::AdjointState &next) const
 {
-   hydrodynamics::RK4StepData step(state.x.Size(), state.e.Size());
-   model.RK4Step(state, dt, step, next);
+   ReplayWithStages(model, state, dt, next, nullptr);
 }
 
 void AdjointRK4Solver::PropagateTangent(const AdjointODESolver::StepData &base_step,
@@ -1191,7 +1001,29 @@ void AdjointRK4Solver::PropagateTangent(const AdjointODESolver::StepData &base_s
    const auto &local = dynamic_cast<const AdjointRK4Solver::StepData &>(
                           base_step);
    const auto step = ConvertRK4Step(local, hydro_oper->H1, hydro_oper->L2);
-   model.RK4Jvp(step, direction, local.dt, direction_next);
+   const real_t dt = local.dt;
+   const real_t half_dt = 0.5 * dt;
+   hydrodynamics::AdjointState rate1_direction(direction.x.Size(), direction.e.Size());
+   hydrodynamics::AdjointState rate2_direction(direction.x.Size(), direction.e.Size());
+   hydrodynamics::AdjointState rate3_direction(direction.x.Size(), direction.e.Size());
+   hydrodynamics::AdjointState rate4_direction(direction.x.Size(), direction.e.Size());
+   hydrodynamics::AdjointState stage2_direction(direction.x.Size(), direction.e.Size());
+   hydrodynamics::AdjointState stage3_direction(direction.x.Size(), direction.e.Size());
+   hydrodynamics::AdjointState stage4_direction(direction.x.Size(), direction.e.Size());
+
+   model.RhsJvp(step.stage1, direction, rate1_direction);
+   hydrodynamics::Add(direction, half_dt, rate1_direction, stage2_direction);
+   model.RhsJvp(step.stage2, stage2_direction, rate2_direction);
+   hydrodynamics::Add(direction, half_dt, rate2_direction, stage3_direction);
+   model.RhsJvp(step.stage3, stage3_direction, rate3_direction);
+   hydrodynamics::Add(direction, dt, rate3_direction, stage4_direction);
+   model.RhsJvp(step.stage4, stage4_direction, rate4_direction);
+
+   hydrodynamics::Copy(direction, direction_next);
+   hydrodynamics::AddInPlace(direction_next, dt / 6.0, rate1_direction);
+   hydrodynamics::AddInPlace(direction_next, dt / 3.0, rate2_direction);
+   hydrodynamics::AddInPlace(direction_next, dt / 3.0, rate3_direction);
+   hydrodynamics::AddInPlace(direction_next, dt / 6.0, rate4_direction);
 }
 
 void AdjointRK4Solver::Backpropagate(const AdjointODESolver::StepData &base_step,
@@ -1221,7 +1053,59 @@ void AdjointRK4Solver::Backpropagate(const AdjointODESolver::StepData &base_step
       for (auto &gradient : gradients) { model.ConstrainVelocity(gradient); }
       gradient_ptr = &gradients;
    }
-   model.ComputeRK4Lambda(step, lambda_next, local.dt, gradient_ptr, lambda);
+   const real_t dt = local.dt;
+   const auto *running_gradients = gradient_ptr;
+   const real_t half_dt = 0.5 * dt;
+   hydrodynamics::Copy(lambda_next, lambda);
+
+   hydrodynamics::AdjointState rate1_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::AdjointState rate2_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::AdjointState rate3_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::AdjointState rate4_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::ScaleCopy(dt / 6.0, lambda_next, rate1_lambda);
+   hydrodynamics::ScaleCopy(dt / 3.0, lambda_next, rate2_lambda);
+   hydrodynamics::ScaleCopy(dt / 3.0, lambda_next, rate3_lambda);
+   hydrodynamics::ScaleCopy(dt / 6.0, lambda_next, rate4_lambda);
+
+   hydrodynamics::AdjointState stage1_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::AdjointState stage2_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::AdjointState stage3_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   hydrodynamics::AdjointState stage4_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   if (running_gradients)
+   {
+      hydrodynamics::ScaleCopy(dt / 6.0, (*running_gradients)[0], stage1_lambda);
+      hydrodynamics::ScaleCopy(dt / 3.0, (*running_gradients)[1], stage2_lambda);
+      hydrodynamics::ScaleCopy(dt / 3.0, (*running_gradients)[2], stage3_lambda);
+      hydrodynamics::ScaleCopy(dt / 6.0, (*running_gradients)[3], stage4_lambda);
+   }
+   else
+   {
+      hydrodynamics::SetZero(stage1_lambda);
+      hydrodynamics::SetZero(stage2_lambda);
+      hydrodynamics::SetZero(stage3_lambda);
+      hydrodynamics::SetZero(stage4_lambda);
+   }
+
+   hydrodynamics::AdjointState rhs_lambda(lambda_next.x.Size(), lambda_next.e.Size());
+   model.RhsVjp(step.stage4, rate4_lambda, rhs_lambda);
+   hydrodynamics::AddInPlace(stage4_lambda, 1.0, rhs_lambda);
+   hydrodynamics::AddInPlace(lambda, 1.0, stage4_lambda);
+   hydrodynamics::AddInPlace(rate3_lambda, dt, stage4_lambda);
+
+   model.RhsVjp(step.stage3, rate3_lambda, rhs_lambda);
+   hydrodynamics::AddInPlace(stage3_lambda, 1.0, rhs_lambda);
+   hydrodynamics::AddInPlace(lambda, 1.0, stage3_lambda);
+   hydrodynamics::AddInPlace(rate2_lambda, half_dt, stage3_lambda);
+
+   model.RhsVjp(step.stage2, rate2_lambda, rhs_lambda);
+   hydrodynamics::AddInPlace(stage2_lambda, 1.0, rhs_lambda);
+   hydrodynamics::AddInPlace(lambda, 1.0, stage2_lambda);
+   hydrodynamics::AddInPlace(rate1_lambda, half_dt, stage2_lambda);
+
+   model.RhsVjp(step.stage1, rate1_lambda, rhs_lambda);
+   hydrodynamics::AddInPlace(stage1_lambda, 1.0, rhs_lambda);
+   hydrodynamics::AddInPlace(lambda, 1.0, stage1_lambda);
+   model.ConstrainVelocity(lambda);
 }
 
 real_t AdjointRK4Solver::TrajectoryObjective(hydrodynamics::DifferentiableHydroModel &model,
@@ -1229,9 +1113,27 @@ real_t AdjointRK4Solver::TrajectoryObjective(hydrodynamics::DifferentiableHydroM
                                              const std::vector<real_t> &step_sizes,
                                              bool include_running_objective) const
 {
-   return include_running_objective ?
-          model.RK4TrajectoryObjectiveWithRunning(initial, step_sizes) :
-          model.RK4TrajectoryObjective(initial, step_sizes);
+   MFEM_VERIFY(!step_sizes.empty(), "number of time steps must be positive");
+   hydrodynamics::AdjointState state(initial.x.Size(), initial.e.Size());
+   hydrodynamics::AdjointState next(initial.x.Size(), initial.e.Size());
+   hydrodynamics::Copy(initial, state);
+   real_t running_value = 0.0;
+   for (real_t dt : step_sizes)
+   {
+      MFEM_VERIFY(dt > 0.0, "RK4 time steps must be positive");
+      if (include_running_objective)
+      {
+         std::array<hydrodynamics::AdjointState, 4> stages;
+         ReplayWithStages(model, state, dt, next, &stages);
+         running_value += dt * (model.Objective(stages[0]) / 6.0 +
+                                model.Objective(stages[1]) / 3.0 +
+                                model.Objective(stages[2]) / 3.0 +
+                                model.Objective(stages[3]) / 6.0);
+      }
+      else { Replay(model, state, dt, next); }
+      hydrodynamics::Copy(next, state);
+   }
+   return model.Objective(state) + running_value;
 }
 
 } // namespace mfem

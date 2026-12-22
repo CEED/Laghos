@@ -568,6 +568,98 @@ TEST_CASE("exp_tgv_2d_adaptive_rk4_adjoint",
    REQUIRE(RunLaghos(static_cast<int>(argv.size()) - 1, argv.data()) == 0);
 }
 
+static std::string RunManufacturedAdjoint(const char *test_option)
+{
+   std::vector<std::string> args =
+   {
+      "laghos", test_option, "-p", "0", "-dim", "2", "-rs", "2",
+      "-ov", "2", "-oe", "1", "-s", "7", "-tf", "0.5",
+      "-cfl", "0.5", "-no-av", "-qf", qf, "-d", device,
+      "-dev", std::to_string(device_id),
+      "--cg-tol", "1e-13", "-cp-interval", "5",
+      "-no-glvis", "-no-paraview", "-no-save"
+   };
+   std::vector<char *> argv;
+   for (auto &a : args) { argv.push_back(&a[0]); }
+   argv.push_back(nullptr);
+
+   std::ostringstream output;
+   const bool output_enabled = mfem::out.IsEnabled();
+   mfem::out.SetStream(output);
+   int ret;
+   try
+   {
+      ret = laghos(static_cast<int>(argv.size()) - 1, argv.data());
+   }
+   catch (...)
+   {
+      mfem::out.SetStream(std::cout);
+      if (!output_enabled) { mfem::out.Disable(); }
+      throw;
+   }
+   mfem::out.SetStream(std::cout);
+   if (!output_enabled) { mfem::out.Disable(); }
+   REQUIRE(ret == 0);
+   return output.str();
+}
+
+static real_t ManufacturedValue(const std::string &output,
+                                const std::string &label)
+{
+   const std::size_t position = output.find(label);
+   if (position == std::string::npos)
+   {
+      throw std::runtime_error("Missing manufactured result: " + label);
+   }
+   const std::size_t equals = output.find('=', position + label.size());
+   if (equals == std::string::npos)
+   {
+      throw std::runtime_error("Missing manufactured value: " + label);
+   }
+   return std::stod(output.substr(equals + 1));
+}
+
+static bool MatchesManufacturedError(real_t value, real_t reference)
+{
+   return std::isfinite(value) &&
+          std::abs(value - reference) <= 1e-6 * reference;
+}
+
+TEST_CASE("exp_tgv_2d_rk2avg_lagrangian_manufactured_adjoint",
+          "[dfem][adj][manufactured][exp][tgv][2d][q21]")
+{
+   const std::string output = RunManufacturedAdjoint("-tgam-l");
+   if (!mfem::Mpi::Root()) { return; }
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "initial coordinate-adjoint error"),
+                                  4.1695363387937681));
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "initial velocity-adjoint error"),
+                                  0.22998460661829920));
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "initial energy-adjoint error"),
+                                  0.050122978864324805));
+}
+
+TEST_CASE("exp_tgv_2d_rk2avg_weighted_manufactured_adjoint",
+          "[dfem][adj][manufactured][exp][tgv][2d][q21]")
+{
+   const std::string output = RunManufacturedAdjoint("-tgam-w");
+   if (!mfem::Mpi::Root()) { return; }
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "endpoint objective error"),
+                                  0.00066638884259773157));
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "initial coordinate-adjoint error"),
+                                  0.062888174368821673));
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "initial velocity-adjoint error"),
+                                  0.013086824158068755));
+   CHECK(MatchesManufacturedError(ManufacturedValue(
+                                  output, "initial energy-adjoint error"),
+                                  0.0045801625209839743));
+}
+
 // Problems 0 and 1 build a Cartesian mesh and must not open -m first.
 TEST_CASE("generated_mesh_skips_file", "[dfem][mesh]")
 {
