@@ -2035,8 +2035,7 @@ void ROM_Basis::InterpolateOffsets(ROM_Options const& input,
          << initE->norm() << endl;
 }
 
-void ROM_Basis::LoadAbsorptionOffsets(ROM_Options const& input,
-                                      const int window)
+void ROM_Basis::LoadAbsorptionOffsets(const int paramID, const int window)
 {
     // Load the per-window offsets for column absorption.
     // This is needed even though the online run is offset-free
@@ -2045,16 +2044,13 @@ void ROM_Basis::LoadAbsorptionOffsets(ROM_Options const& input,
     if (initV == 0) initV = new CAROM::Vector(tH1size, true);
     if (initE == 0) initE = new CAROM::Vector(tL2size, true);
 
-    if (offsetType == interpolateOffset && !input.restore)
+    if (offsetType == interpolateOffset)
     {
-        // Prep: interpolate the training offsets to the online parameter,
-        // and save them for restore.
-        InterpolateOffsets(input, window);
+        ReadParamOffsets(paramID, window, *initX, *initV, *initE);
     }
     else
     {
         // saveLoadOffset: the window first samples saved by the merge.
-        // interpolateOffset restore: the offsets saved by prep.
         std::string path_init = testing_parameter_basename + "/ROMoffset" +
                                 basisIdentifier + "/init";
 
@@ -2070,8 +2066,9 @@ void ROM_Basis::LoadAbsorptionOffsets(ROM_Options const& input,
     const double normE = initE->norm();
 
     if (rank == 0)
-        cout << "Loaded absorption offsets X, V, E with norms "
-             << normX << ", " << normV << ", " << normE << endl;
+        cout << "Loaded absorption offsets X, V, E of training parameter "
+             << paramID << " with norms " << normX << ", " << normV << ", "
+             << normE << endl;
 }
 
 double ROM_Basis::MassInnerProduct(const int var, const CAROM::Matrix* basisMat,
@@ -2282,16 +2279,23 @@ void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
 
     if (hyperreductionSamplingType == eqp_energy)
     {
+        // Append the unit-energy column to Phi_e (condition 2).
+        EnrichEnergyBasisWithUnit();
+
         // Columns appended from these indices on are absorbed offsets,
         // which the Gram-Schmidt below drops if numerically dependent.
+        // The unit-energy column is never dropped (condition 2).
         const int firstAbsX = basisX->numColumns();
         const int firstAbsV = basisV->numColumns();
+        const int firstAbsE = basisE->numColumns();
 
         // With window-dependent offsets the online run is offset-free,
-        // and each variable's per-window offset is absorbed as an extra
-        // basis column.
-        // The offset is the window's first sample (saveLoadOffset), or
-        // its interpolation to the online parameter (interpolateOffset).
+        // and each variable's per-window offsets are absorbed as extra
+        // basis columns.
+        // These are the window's first samples of the single training
+        // run (saveLoadOffset) or of every training parameter
+        // (interpolateOffset), so the bases do not depend on the online
+        // parameter.
         // This lets the offset-free bases represent the full initial
         // fields, and makes the velocity offset vanish structurally
         // (v_os = 0), so conservation holds for nonzero initial velocity.
@@ -2301,33 +2305,30 @@ void ROM_Basis::ReadSolutionBases(ROM_Options const& input,
             MFEM_VERIFY(!useXV && !useVX && !mergeXV,
                         "Offset absorption assumes separate X and V bases.");
 
-            LoadAbsorptionOffsets(input, window);
-
-            // Absorb the position offset as a new X basis column.
-            AppendColumn(basisX, *initX);
-            rdimx += 1;
-
-            // Absorb the velocity offset as a new V basis column, unless
-            // it is (numerically) zero (e.g. Sedov, zero initial velocity).
-            if (initV->norm() >= 1.0e-15)
+            const int nabs = (offsetType == interpolateOffset) ?
+                             input.numOfflineParameters : 1;
+            for (int p=0; p<nabs; ++p)
             {
-                AppendColumn(basisV, *initV);
-                rdimv += 1;
+                LoadAbsorptionOffsets(p, window);
+
+                // Absorb the position offset as a new X basis column.
+                AppendColumn(basisX, *initX);
+                rdimx += 1;
+
+                // Absorb the velocity offset as a new V basis column,
+                // unless it is (numerically) zero (e.g. Sedov, zero
+                // initial velocity).
+                if (initV->norm() >= 1.0e-15)
+                {
+                    AppendColumn(basisV, *initV);
+                    rdimv += 1;
+                }
+
+                // Absorb the energy offset as a new E basis column, after
+                // the unit-energy column (they are different vectors).
+                AppendColumn(basisE, *initE);
+                rdime += 1;
             }
-        }
-
-        // Append the unit-energy column to Phi_e (condition 2).
-        EnrichEnergyBasisWithUnit();
-
-        // The unit-energy column is never dropped (condition 2).
-        const int firstAbsE = basisE->numColumns();
-
-        if (absorbOffset)
-        {
-            // Absorb the energy offset as the last E basis column, after
-            // the unit-energy column (the two are different vectors).
-            AppendColumn(basisE, *initE);
-            rdime += 1;
         }
 
         // Orthonormalize the augmented bases: X in the Euclidean inner

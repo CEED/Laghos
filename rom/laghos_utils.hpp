@@ -22,6 +22,9 @@ void WriteGreedyPhase(bool& rom_offline, bool& rom_online, bool& rom_restore, bo
 
 void WriteOfflineParam(int dim, double dt, ROM_Options& romOptions, const int numWindows, const char* twfile, std::string paramfile, const bool printStatus);
 
+// Number of training parameters in the offline parameter record.
+int CountOfflineParameters(std::string const& paramfile);
+
 void VerifyOfflineParam(int& dim, double &dt, ROM_Options& romOptions, const int numWindows, const char* twfile, std::string paramfile, const bool rom_offline);
 
 void BasisGeneratorFinalSummary(CAROM::BasisGenerator* bg, const int first_sv,

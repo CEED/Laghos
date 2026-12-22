@@ -729,6 +729,15 @@ int main(int argc, char *argv[])
         MFEM_VERIFY(!infile_romS.good(), "ROMsol files already exist.")
         VerifyOfflineParam(dim, dt, romOptions, numWindows, twfile, offlineParam_outputPath, false);
     }
+    else if (rom_restore &&
+             romOptions.hyperreductionSamplingType == eqp_energy &&
+             romOptions.offsetType == interpolateOffset)
+    {
+        // Restore rebuilds the bases, which absorb the window offsets of
+        // every training parameter.
+        romOptions.numOfflineParameters =
+            CountOfflineParameters(offlineParam_outputPath);
+    }
 
     // Define the parallel finite element spaces. We use:
     // - H1 (Gauss-Lobatto, continuous) for position and velocity.

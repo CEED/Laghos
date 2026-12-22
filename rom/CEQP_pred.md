@@ -374,6 +374,88 @@ the paper's predictive results, and runs after V1-V4 pass.
   The fix does not change runs where every window has more than one
   sample per trajectory (V1, V2), and it affects BEQP too.
 
+## Offline CEQP rule (decided 2026-12-22)
+
+Replaces the CEQP offset treatment of option (a); BEQP keeps the
+interpolated offset.
+
+### Problem
+
+- CEQP absorbed the interpolated offset in its basis, and the NNLS
+  equations are built from the basis.
+  The rule therefore depended on the test value, and the NNLS solves
+  of every window were repeated for each one.
+- In the reproductive Sedov runs (tf = 0.3, K = 1) prep took 724 s for
+  CEQP and 481 s for BEQP, against 66 s for the FOM and about 1 s for
+  the ROM.
+  A cost paid per test value is not amortized over many tests.
+
+### Design
+
+- Each window absorbs all K training offsets, so for `-bef` the bases
+  and the rule do not depend on the test value.
+  Dependent offsets are dropped by the mass Gram-Schmidt; for Sedov,
+  window 0 should keep one position and one energy offset.
+- The test value enters only through its initial condition, which is
+  projected on the window 0 basis.
+  No interpolation weights are computed.
+- The velocity offset stays zero, 1_E stays in the basis and there is
+  one combined rule, so energy conservation is unaffected.
+- Price: up to K - 1 more columns per variable, hence more NNLS
+  constraints and quadrature points, and more freedom than BEQP.
+
+| Stage | Runs |
+|---|---|
+| Offline FOM runs, merge | once |
+| Prep: bases, NNLS, sample mesh, window projections | once |
+| Projection of the test initial condition | per test value |
+| Online, restore | per test value |
+
+### Changes
+
+1. **Absorb all K offsets** (`ReadSolutionBases`): append every
+   training run's window offsets.
+   Restore rebuilds the bases, so it must also read K from
+   `offline_param.csv`.
+2. **NNLS independent of the test value** (`SetupEQP_En_Force_Eq`):
+   the t = 0 snapshot of window 0 becomes the K training initial
+   states.
+3. **Split prep from the per-test work**: the CEQP rule files are
+   written to and read from `run/$OUT`; a new stage `-romhrproj`
+   projects the test initial condition and writes `ROMsol/romS_0`.
+   It prints the relative projection errors, which show whether the
+   initial condition lies in the span.
+4. **Scripts**: the predictive CEQP scripts run prep once.
+
+### Validation (CEQP)
+
+- V1 and V2 (K = 1) must match the current results exactly.
+- Rule independence: prep at `-bef 0.9` and at `-bef 1.1` must give
+  identical `nnls*` files.
+- V3 and V4: dependent window 0 offsets dropped, projection errors
+  near round-off, energy conserved to about 1e-14; errors and online
+  time compared with the single interpolated offset.
+
+### BEQP prep still runs per test value
+
+- BEQP's basis does not depend on the test value; only the t = 0
+  snapshot of window 0 does, and with it one NNLS solve.
+  Its scripts still repeat the whole prep for each test value, so BEQP
+  will look more expensive than CEQP only because of how its stages
+  are split.
+- Once the CEQP changes are done, consider splitting the BEQP stages
+  in the same way, so that its rule is also computed once, offline.
+
+### For the paper
+
+- The speedup S covers the online stage only.
+  Report the offline cost and the number of test runs needed to break
+  even next to it.
+- Describe the absorbed offsets; the CEQP implementation section only
+  mentions the 1_E column.
+- The rule is independent of the test value for `-bef` only: under
+  `-rhof` the mass matrix and the forces depend on it.
+
 ## Future work
 
 - Other problems and parameters (`-rhof`, `-af`).

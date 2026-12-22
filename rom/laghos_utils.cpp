@@ -174,6 +174,31 @@ void WriteOfflineParam(int dim, double dt, ROM_Options& romOptions,
     }
 }
 
+int CountOfflineParameters(std::string const& paramfile)
+{
+    std::ifstream opin(paramfile);
+    MFEM_VERIFY(opin.is_open(),
+                "Offline parameter record file does not exist.");
+
+    std::string line;
+    std::vector<std::string> words;
+    std::getline(opin, line);  // Skip the header.
+
+    // Each offline run appends one parameter row after the header.
+    int nrows = 0;
+    while (std::getline(opin, line))
+    {
+        split_line(line, words);
+        if (words.empty()) continue;
+        MFEM_VERIFY(nrows == 0 || std::stoi(words[0]) == nrows,
+                    "Offline parameter rows must be indexed 0, 1, ...");
+        nrows++;
+    }
+    MFEM_VERIFY(nrows > 0, "No parameter row in offline record.");
+
+    return nrows;
+}
+
 void VerifyOfflineParam(int& dim, double& dt, ROM_Options& romOptions,
                         const int numWindows, const char* twfile, std::string paramfile, const bool rom_offline)
 {
@@ -213,19 +238,8 @@ void VerifyOfflineParam(int& dim, double& dt, ROM_Options& romOptions,
         dt = std::stod(words[1]);
         romOptions.VTos = std::stod(words[6]);
 
-        // Each offline run appends one parameter row after the header.
-        // The EQP NNLS reads the merged snapshots of every row.
-        int nrows = 0;
-        while (std::getline(opin, line))
-        {
-            split_line(line, words);
-            if (words.empty()) continue;
-            MFEM_VERIFY(nrows == 0 || std::stoi(words[0]) == nrows,
-                        "Offline parameter rows must be indexed 0, 1, ...");
-            nrows++;
-        }
-        MFEM_VERIFY(nrows > 0, "No parameter row in offline record.");
-        romOptions.numOfflineParameters = nrows;
+        // The EQP NNLS reads the merged snapshots of every parameter.
+        romOptions.numOfflineParameters = CountOfflineParameters(paramfile);
     }
 
     opin.close();

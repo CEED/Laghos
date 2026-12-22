@@ -279,7 +279,8 @@ struct ROM_Options
     // snapshot sampling frequency (sample every sampfreq timestep)
     int sampfreq = 1;
 
-    // Number of training parameters, set online from the offline record.
+    // Number of training parameters, set from the offline record in the
+    // online stages and in the energy-conserving EQP restore.
     int numOfflineParameters = 1;
 
     bool squareSV = true;
@@ -868,12 +869,13 @@ public:
     void AppendColumn(std::shared_ptr<CAROM::Matrix>& basisMat,
                       const CAROM::Vector& col);
 
-    // Load the per-window offsets X<w>, V<w>, E<w> for column
-    // absorption in the offset-free energy-conserving EQP.
-    // These are the window first samples (saveLoadOffset), or the
-    // training offsets interpolated to the online parameter
+    // Load the per-window offsets X<w>, V<w>, E<w> into initX, initV,
+    // initE, for column absorption in the offset-free energy-conserving
+    // EQP.
+    // These are the window first samples of the single training run
+    // (saveLoadOffset), or of training parameter paramID
     // (interpolateOffset).
-    void LoadAbsorptionOffsets(ROM_Options const& input, const int window);
+    void LoadAbsorptionOffsets(const int paramID, const int window);
 
     // Interpolate the training parameters' window offsets to the online
     // parameter (moving least squares), into initX, initV, initE.
