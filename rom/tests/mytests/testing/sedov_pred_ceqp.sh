@@ -17,6 +17,8 @@
 #   V3: TEST=0.9 OUT=sedov_v3_ceqp
 #   V4: the defaults (OUT=sedov_v4_ceqp), then on 2 ranks
 #       NP=2 OUT=sedov_v4r2_ceqp
+#   Rule independence: PREPBEF=1.1 OUT=sedov_v4p_ceqp
+#       (the rule and all results must match V4)
 
 set -e
 
@@ -26,10 +28,12 @@ TF=${TF:-0.02}
 TRAIN=${TRAIN:-"0.9 1.1"}
 # Testing -bef values, run one after another.
 TEST=${TEST:-"1.0 1.2"}
+# -bef value passed to prep, which must not depend on it.
+PREPBEF=${PREPBEF:-0.9}
 # Offset type: interpolate (predictive), or load (one training run).
 ROSTYPE=${ROSTYPE:-interpolate}
 OUT=${OUT:-sedov_v4_ceqp}
-# Ranks for stages 1, 2, 3, 5 (stage 4 is always 1).
+# Ranks for all stages but online (always 1).
 NP=${NP:-1}
 
 P="-p 1 -m data/cube01_hex.mesh -rs 2 -ok 2 -ot 1 -pt 211 -cfl 0.5"
@@ -80,13 +84,18 @@ if [ -z "$NWIN" ] || [ "$NWIN" -lt 1 ]; then
   exit 1
 fi
 
-# 3-5. Per testing parameter: ground truth, prep, online, restore.
-# Prep overwrites the shared files of run/$OUT (sample mesh, reduced
-# dimensions), so the testing parameters run one after another.
+# 3. Prep (parallel), once: bases, quadrature rule, sample mesh.
+# They do not depend on the testing parameter.
+$RUN -n $NP laghos -o $OUT $P -bef $PREPBEF -online -romhrprep \
+     -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
+     -lqnnls -maxnnls 500
+
+# 4-6. Per testing parameter: ground truth, projection of the initial
+# condition, online, restore.
 for BEF in $TEST; do
   echo "Testing parameter: $BEF"
-  # Each testing parameter keeps its solution, offset and ROMsol files
-  # in run/$OUT/bef<value> (-pardir).
+  # Each testing parameter keeps its solution and ROMsol files in
+  # run/$OUT/bef<value> (-pardir).
   # load reads the merge's offsets from run/$OUT itself, so no -pardir.
   PD=""
   if [ "$ROSTYPE" != load ]; then PD="-pardir bef$BEF"; fi
@@ -96,10 +105,9 @@ for BEF in $TEST; do
   $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -writesol \
        -visit --visitfilename truth_$BEF
 
-  # Online prep (parallel).
-  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrprep \
-       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
-       -lqnnls -maxnnls 500
+  # Projection of the initial condition on the window 0 basis.
+  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrproj \
+       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE
 
   # Online: always -n 1.
   # The sample mesh lives on rank 0 and -n>1 deadlocks in readSP.

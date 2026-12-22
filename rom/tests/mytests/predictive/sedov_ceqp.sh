@@ -20,7 +20,7 @@ OUT="sedov_pred_ceqp"
 TRAIN="0.9 1.1"
 # Testing -bef values, run one after another.
 TEST="1.0 1.2"
-# Ranks for stages 1, 2, 3, 5 (stage 4 is always 1).
+# Ranks for all stages but online (always 1).
 NP=1
 # Snapshot capacity of each offline run.
 # About 2x the expected count (2 snapshots per time step).
@@ -61,13 +61,18 @@ if [ -z "$NWIN" ] || [ "$NWIN" -lt 1 ]; then
   exit 1
 fi
 
-# 3-5. Per testing parameter: ground truth, prep, online, restore.
-# Prep overwrites the shared files of run/$OUT (sample mesh, reduced
-# dimensions), so the testing parameters run one after another.
+# 3. Prep (parallel), once: bases, quadrature rule, sample mesh.
+# They do not depend on the testing parameter, so no -bef.
+$RUN -n $NP laghos -o $OUT $P -online -romhrprep \
+     -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
+     -lqnnls -maxnnls 500
+
+# 4-6. Per testing parameter: ground truth, projection of the initial
+# condition, online, restore.
 for BEF in $TEST; do
   echo "Testing parameter: $BEF"
-  # Each testing parameter keeps its solution, offset and ROMsol files
-  # in run/$OUT/bef<value> (-pardir).
+  # Each testing parameter keeps its solution and ROMsol files in
+  # run/$OUT/bef<value> (-pardir).
   PD="-pardir bef$BEF"
 
   # Ground truth: FOM run at the testing parameter, for -soldiff.
@@ -75,10 +80,9 @@ for BEF in $TEST; do
   $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -writesol \
        -visit --visitfilename truth_$BEF
 
-  # Online prep (parallel).
-  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrprep \
-       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE \
-       -lqnnls -maxnnls 500
+  # Projection of the initial condition on the window 0 basis.
+  $RUN -n $NP laghos -o $OUT $PD $P -bef $BEF -online -romhrproj \
+       -romsns $OS_ON -no-romgs -nwin $NWIN -hrsamptype $TYPE
 
   # Online: always -n 1.
   # The sample mesh lives on rank 0 and -n>1 deadlocks in readSP.

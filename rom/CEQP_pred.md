@@ -18,11 +18,12 @@ validation sequence.
   (extrapolation), in V4 and the production run.
   The value 1.0 matches the reproductive runs of Tables 1-2, so those
   predictive results can be placed directly beside them.
-- **Offsets (option (a))**: in each time window, CEQP absorbs the
-  interpolated offset (see "Offset interpolation" below)
-  as the single extra basis column per variable.
-  This is the same information BEQP uses (`-rostype interpolate`),
-  so the comparison is like-for-like, and it needs the least code.
+- **Offsets**: BEQP uses the interpolated offset of each time window
+  (`-rostype interpolate`; see "Offset interpolation" below).
+  CEQP absorbs the offsets of all K training parameters as extra
+  basis columns (see "Offline CEQP rule").
+  It first absorbed the interpolated offset only (option (a)); the
+  parts of Steps 2-4 below that describe this are superseded.
 - **NNLS snapshot fix (R3)** applies to both BEQP and CEQP, so both
   methods use the corrected code path in the comparison runs.
 
@@ -79,6 +80,8 @@ parametric flow with distinct training and testing parameters.
 3. **Prep, online, restore** at the test parameter.
    Prep builds the FOM operator at the test parameter, projects the
    test initial condition, and writes `ROMsol/romS_0`.
+   For CEQP, prep runs once and `-romhrproj` does the projection (see
+   "Offline CEQP rule").
 4. **Ground truth**: a separate FOM run at the test parameter with
    `-writesol`.
 
@@ -136,6 +139,8 @@ Changes:
 Estimated size: 60-80 lines.
 
 ### Step 2 (R1 + R4): absorb the interpolated offset in CEQP
+
+Items 2 and 3 were later changed: see "Offline CEQP rule".
 
 Files: `laghos_rom.cpp`, `laghos_rom.hpp`, `laghos_utils.cpp`.
 
@@ -219,12 +224,15 @@ Both keep the paper discretization.
    with `-writesol`, with the same rank count N as restore (the
    solution files are per rank), then prep, online (always `-n 1`)
    and restore.
+   The CEQP scripts run prep once, before this loop, and `-romhrproj`
+   in its place.
 
 Each testing value uses `-pardir bef<value>`, so its solution files,
 interpolated offsets and `ROMsol` live in `run/$OUT/bef<value>`.
 Prep also writes shared files directly in `run/$OUT` (sample mesh,
 reduced dimensions), which the next testing value overwrites, so the
 testing values run one after another, each through restore.
+For CEQP these files do not depend on the testing value.
 `-rostype load` reads the merge's offsets from `run/$OUT` itself, so
 it takes no `-pardir` and a single testing value (the scripts check).
 
@@ -293,8 +301,9 @@ parameter, so V1 and V2 stay valid.
     training data), and may be larger at 1.2 (extrapolation).
     BEQP does not conserve energy exactly, so a drift well above
     CEQP's is expected.
-  - The 1.2 results must match a run testing at 1.2 alone, which
-    shows that the shared prep files left by 1.0 do not leak in.
+  - BEQP: the 1.2 results must match a run testing at 1.2 alone,
+    which shows that the shared prep files left by 1.0 do not leak in.
+  - CEQP: the results must not depend on the `-bef` given to prep.
   - Repeated at 2 ranks to check rank invariance.
 
 ### Run recipes
@@ -322,12 +331,19 @@ logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
   also reads both.
 - **V4**: the defaults (`OUT=sedov_v4_<m>`), then on 2 ranks
   `NP=2 OUT=sedov_v4r2_<m>`.
-  Isolation check: `TEST=1.2 OUT=sedov_v4b_<m>` must match the 1.2
-  results of `sedov_v4_<m>`.
+  Isolation check (BEQP): `TEST=1.2 OUT=sedov_v4b_beqp` must match
+  the 1.2 results of `sedov_v4_beqp`.
+  Rule independence (CEQP): `PREPBEF=1.1 OUT=sedov_v4p_ceqp` must
+  match `sedov_v4_ceqp`, whose prep uses 0.9.
+  Compare the rule files of the two folders with `h5diff` (`nnlsV*`)
+  and `cmp` (`nnlsElems*`), and the errors.
   Runs made with the IDW offsets do not count at 1.2; at 1.0 they must
   agree with the new ones closely, but not bitwise.
-  Repeat the V3 log checks at both testing values, and check that
-  every NNLS solve reports "converged".
+  Repeat the V3 log checks (at both testing values for BEQP), and
+  check that every NNLS solve reports "converged".
+  For CEQP also check that window 0 drops the second position and
+  energy offsets ("dropped (dependent)"), and that the projection
+  errors printed by `-romhrproj` are near round-off.
 
 Name each log after its `OUT`, e.g.
 `> tests/mytests/testing/sedov_v1_<m>.out 2>&1`.
@@ -411,7 +427,7 @@ interpolated offset.
 | Projection of the test initial condition | per test value |
 | Online, restore | per test value |
 
-### Changes
+### Changes (implemented)
 
 1. **Absorb all K offsets** (`ReadSolutionBases`): append every
    training run's window offsets.
@@ -425,13 +441,22 @@ interpolated offset.
    projects the test initial condition and writes `ROMsol/romS_0`.
    It prints the relative projection errors, which show whether the
    initial condition lies in the span.
+   Prep still writes `romS_0` too, so the reproductive scripts do not
+   change.
+   Every CEQP `interpolate` stage verifies that `-rhof` and `-af`
+   match all training runs, since the shared rule requires it.
 4. **Scripts**: the predictive CEQP scripts run prep once.
+   `PREPBEF` sets the `-bef` of prep in the validation script.
+
+Not compiled against MFEM when written: the changed functions were
+compiled and tested outside the code with stand-in MFEM and libROM
+classes.
 
 ### Validation (CEQP)
 
 - V1 and V2 (K = 1) must match the current results exactly.
 - Rule independence: prep at `-bef 0.9` and at `-bef 1.1` must give
-  identical `nnls*` files.
+  identical rules (see V4 in "Run recipes").
 - V3 and V4: dependent window 0 offsets dropped, projection errors
   near round-off, energy conserved to about 1e-14; errors and online
   time compared with the single interpolated offset.
@@ -461,5 +486,5 @@ interpolated offset.
 - Other problems and parameters (`-rhof`, `-af`).
   Under `-rhof` the NNLS evaluates training snapshots with the test
   parameter's density, and the mass matrix scales with the parameter.
-- Richer offset options: all K training offsets per window, or the
-  exact test initial condition in window 0.
+- Richer offset options: the exact test initial condition in
+  window 0.
