@@ -3,6 +3,21 @@
 \usepackage[margin=1in]{geometry}
 \usepackage{amsmath}
 
+\newenvironment{convergencetable}{%
+  \begin{center}\small\setlength{\tabcolsep}{4pt}%
+  \begin{tabular}{c r r r r r}\hline
+  Refinement & Steps & $E_x$ & $E_v$ & $E_e$ & $E_{\mathrm{all}}$\\\hline
+}{%
+  \hline\end{tabular}\end{center}%
+}
+\newenvironment{adjointordertable}{%
+  \begin{center}\small\setlength{\tabcolsep}{5pt}%
+  \begin{tabular}{l c r r r r}\hline
+  Method & Transition & $q_x$ & $q_v$ & $q_e$ & $q_{\mathrm{all}}$\\\hline
+}{%
+  \hline\end{tabular}\end{center}%
+}
+
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0.45em plus 0.1em minus 0.05em}
 
@@ -244,6 +259,47 @@ beginning of the step is the sum of the direct path and the four stage paths:
 \]
 The four forward stage states must be stored or reconstructed before this
 reverse calculation.
+
+\section{Time stepping in the backward pass}
+\label{sec:accepted-time-steps}
+
+The adaptive forward solve may attempt several time steps before accepting
+one.  A rejected attempt is discarded, the previous accepted state is
+restored, and the step is retried with a revised step size.  Only an
+accepted attempt advances the trajectory.  We therefore record the
+accepted states and their time-step sizes,
+\[
+  0=t_0<t_1<\cdots<t_N=T,\qquad
+  \Delta t_n=t_{n+1}-t_n,\qquad
+  Y^{n+1}=F_n(Y^n;\Delta t_n).
+\]
+Here $n$ indexes accepted steps, not all forward attempts, and $F_n$ is
+the complete discrete time-step map of the selected integrator.
+
+The backward pass starts at the final accepted state $Y^N$ and visits
+these maps in reverse order, $n=N-1,\ldots,0$.  For a terminal objective,
+the discrete-adjoint recurrence is
+\[
+  \boxed{\lambda_n=
+  \left(\frac{\partial F_n}{\partial Y^n}\right)^T\lambda_{n+1},
+  \qquad \Delta t_n\ \text{held fixed}.}
+\]
+Each accepted step includes the reversal of its internal Runge--Kutta
+stages.  Rejected attempts have no adjoint state and are not included in
+this backward calculation.  If a running objective is present, its
+gradient contributions are added at the corresponding accepted times or
+Runge--Kutta stages, as described in the manufactured-solution sections.
+
+Checkpointing saves selected accepted states.  When a missing forward
+state or stage is needed during the backward pass, it is reconstructed
+from a checkpoint using the recorded accepted step sizes.  Replay does
+not run a new CFL or acceptance/rejection search, and the backward pass
+does not choose a new time-step schedule.
+
+Thus the gradient is that of the recorded discrete trajectory with its
+accepted time-step schedule held fixed.  We differentiate the accepted
+time-step maps, including their state dependence, but not the time-step
+controller, the accept/reject decisions, or the selection of step sizes.
 
 \section{Direct Lagrangian manufactured adjoint}
 
@@ -580,40 +636,73 @@ This compares the native Lagrangian discrete adjoint directly with its
 continuous manufactured counterpart.
 
 \subsection{Convergence results}
+\label{sec:direct-convergence}
 
-Space and time are refined together at fixed final time $T=0.5$.  No time
-step is prescribed: each forward calculation begins from the native Laghos
-CFL estimate with CFL number $0.5$, repeats rejected attempts, and adapts the
-subsequent steps from the quadrature-data estimate.  The accepted schedule is
-then held fixed during the reverse calculation.  All samples below required
-ten rejected attempts while constructing their schedules.  The combined
-error is the quadrature sum of the $L^2$ errors in the initial coordinate,
-velocity, and energy adjoints.
+The direct Lagrangian test and Rob's endpoint-only weighted-energy test in
+Section~\ref{sec:rob-convergence} use corresponding discretizations:
+refinements $r=2,\ldots,6$ for RK2Avg/Q2--Q1 and $r=2,\ldots,5$ for
+RK4/Q4--Q3.  All samples use Laghos revision \texttt{0a2852e}, four MPI
+ranks, CPU execution, local Q-functions, and no artificial viscosity.
+The final time is $T=0.5$, the CFL number is $0.5$, the mass-solve relative
+tolerance is $10^{-13}$, and an adjoint checkpoint is saved every five
+accepted steps.  The test options are \texttt{-tgam-l} here and
+\texttt{-tgam-w} for Rob's test.  Both use \texttt{-s 7 -ov 2 -oe 1} for
+RK2Avg and \texttt{-s 4 -ov 4 -oe 3} for RK4.
 
-For a smooth, boundary-compatible adjoint, the Q2--Q1 pair supplies at least
-second-order accuracy in the lowest-order block, while the Q4--Q3 pair
-supplies at least fourth-order accuracy.  The CFL schedules refine in
-proportion to the mesh size, so the RK2Avg and RK4 time errors have those same
-respective orders.  The expected asymptotic coupled rates are therefore two
-and four.
+Space and time are refined together.  No fixed time step is prescribed:
+each forward calculation begins from the native Laghos CFL estimate,
+repeats rejected attempts, and adapts subsequent steps from the
+quadrature-data estimate.  The accepted schedule is held fixed during the
+reverse calculation.  Each refinement halves the initial mesh size,
+$h_r=2^{-r}$.
 
-For RK2Avg with Q2 velocity/coordinates and Q1 energy, the results are
+Let $E_x$, $E_v$, and $E_e$ denote the material-domain $L^2$ errors of the
+mass-inverted initial coordinate, velocity, and energy adjoints.  The
+combined error and the componentwise observed orders are
 \[
-\begin{array}{c|c|c|c}
- \text{refinement} & \text{accepted steps} & \text{combined error} &
- \text{observed order}\\ \hline
- 2 & 36  & 4.1762              & -\\
- 3 & 68  & 1.3257              & 1.66\\
- 4 & 135 & 3.1947\times10^{-1} & 2.05\\
- 5 & 268 & 1.0474\times10^{-1} & 1.61\\
- 6 & 535 & 3.5686\times10^{-2} & 1.55
-\end{array}
+ E_{\mathrm{all}}=(E_x^2+E_v^2+E_e^2)^{1/2},\qquad
+ q_{\alpha,r}=\log_2(E_{\alpha,r-1}/E_{\alpha,r}),
+ \quad \alpha\in\{x,v,e,\mathrm{all}\}.
 \]
-The errors decrease on every refinement, but this $T=0.5$ sequence has not
-settled into the expected second-order asymptotic regime by refinement six.
-The coordinate-adjoint error dominates the last two samples.  Consequently,
-these data show convergence but do not by themselves verify a second-order
-asymptotic rate; a finer spatial sequence would be needed for that claim.
+The corresponding tables in both tests use the same columns, numerical
+precision, and formatting.  Orders are calculated from unrounded errors.
+
+For RK2Avg with Q2 coordinates/velocity and Q1 energy:
+\begin{convergencetable}
+2 & 36 & $4.1695\times10^{0}$ & $2.2998\times10^{-1}$ & $5.0123\times10^{-2}$ & $4.1762\times10^{0}$ \\
+3 & 68 & $1.3244\times10^{0}$ & $5.7371\times10^{-2}$ & $1.2907\times10^{-2}$ & $1.3257\times10^{0}$ \\
+4 & 135 & $3.1909\times10^{-1}$ & $1.5235\times10^{-2}$ & $2.9331\times10^{-3}$ & $3.1947\times10^{-1}$ \\
+5 & 268 & $1.0467\times10^{-1}$ & $3.7560\times10^{-3}$ & $7.0455\times10^{-4}$ & $1.0474\times10^{-1}$ \\
+6 & 535 & $3.5673\times10^{-2}$ & $9.3073\times10^{-4}$ & $1.7671\times10^{-4}$ & $3.5686\times10^{-2}$ \\
+\end{convergencetable}
+
+For classical RK4 with Q4 coordinates/velocity and Q3 energy:
+\begin{convergencetable}
+2 & 68 & $5.1511\times10^{-1}$ & $2.0852\times10^{-2}$ & $2.9981\times10^{-3}$ & $5.1555\times10^{-1}$ \\
+3 & 135 & $5.5046\times10^{-2}$ & $1.0995\times10^{-3}$ & $1.8073\times10^{-4}$ & $5.5057\times10^{-2}$ \\
+4 & 268 & $3.4517\times10^{-3}$ & $7.0155\times10^{-5}$ & $1.0144\times10^{-5}$ & $3.4524\times10^{-3}$ \\
+5 & 535 & $2.5933\times10^{-4}$ & $4.2138\times10^{-6}$ & $5.7938\times10^{-7}$ & $2.5936\times10^{-4}$ \\
+\end{convergencetable}
+
+The rates of the individual components and the combined norm are:
+\begin{adjointordertable}
+RK2Avg & $2\to3$ & 1.65 & 2.00 & 1.96 & 1.66 \\
+RK2Avg & $3\to4$ & 2.05 & 1.91 & 2.14 & 2.05 \\
+RK2Avg & $4\to5$ & 1.61 & 2.02 & 2.06 & 1.61 \\
+RK2Avg & $5\to6$ & 1.55 & 2.01 & 2.00 & 1.55 \\
+RK4 & $2\to3$ & 3.23 & 4.25 & 4.05 & 3.23 \\
+RK4 & $3\to4$ & 4.00 & 3.97 & 4.16 & 4.00 \\
+RK4 & $4\to5$ & 3.73 & 4.06 & 4.13 & 3.73 \\
+\end{adjointordertable}
+
+For a smooth, boundary-compatible adjoint, the expected coupled
+space--time orders are two for RK2Avg/Q2--Q1 and four for RK4/Q4--Q3.
+The coordinate error dominates the combined norm on the fine grids.
+The RK2Avg sequence has not settled into a second-order asymptotic regime
+by refinement six; its last two combined rates are $1.61$ and $1.55$.
+On the finest transition, its component rates are
+$(q_x,q_v,q_e)=(1.55,2.01,2.00)$, so the combined rate is controlled by
+the coordinate field even though velocity and energy attain rates near two.
 
 This is also consistent with the second-order Taylor--Green study that
 motivates the test.  For its Q2-Q1 discretization without viscosity, that
@@ -625,23 +714,220 @@ not coincide.  Both calculations exhibit substantial pre-asymptotic
 variation, although the present adjoint sequence has not yet recovered the
 limiting rate on its finest reported transition.
 
-For classical RK4 with Q4 velocity/coordinates and Q3 energy, the results
-are
-\[
-\begin{array}{c|c|c|c}
- \text{refinement} & \text{accepted steps} & \text{combined error} &
- \text{observed order}\\ \hline
- 2 & 68  & 5.1555\times10^{-1} & -\\
- 3 & 135 & 5.5057\times10^{-2} & 3.23\\
- 4 & 268 & 3.4524\times10^{-3} & 4.00\\
- 5 & 535 & 2.5936\times10^{-4} & 3.73
-\end{array}
-\]
 After the coarse transition, the rates remain close to the expected
 fourth-order coupled behavior.  Thus the direct construction reaches the
 order of the RK4 discretization.  The lower coordinate rates obtained with
 the quadratically vanishing trial function were a boundary-trace
 compatibility effect, not an inherent limitation of the native Lagrangian
 discrete adjoint.
+
+The two tests prescribe different objectives and different exact adjoints.
+Their absolute errors therefore need not coincide.  The correspondence is
+in the mesh, finite-element spaces, time integrator, final time, tolerances,
+and error definitions, which permits comparison of convergence behavior
+at the same refinement level.  The accepted-step counts also coincide in
+these runs: $36,68,135,268,535$ for RK2Avg and $68,135,268,535$ for RK4.
+Each forward calculation constructs its own adaptive schedule.
+
+\section{Rob's test: endpoint-only weighted total energy}
+\label{sec:rob-weighted-energy}
+
+This is Test III of Rob's \emph{Analytic Adjoint Verification with the
+Two-Dimensional Taylor--Green Vortex} (the accompanying
+\texttt{rob\_analytic\_tg.pdf}).  Unlike the direct manufactured adjoint above,
+this test has only a terminal objective: the desired analytic adjoint is
+obtained by modifying the forward energy source.  No running objective is
+added.  The test exercises the coupled position, velocity, and energy
+adjoints, including the derivative of the spatial source.
+
+\subsection{Forward solution, weight, and modified source}
+
+Use one ideal-gas material on $\Omega=[0,1]^2$, with slip walls,
+$\rho_0=\rho^\star=1$, and $\gamma=5/3$.  The exact Taylor--Green
+velocity, pressure, and specific internal energy are
+\begin{align}
+ v^\star(x)&=
+ \begin{pmatrix}
+  \sin(\pi x_1)\cos(\pi x_2)\\
+  -\cos(\pi x_1)\sin(\pi x_2)
+ \end{pmatrix},\\
+ p^\star(x)&=1+\frac14\bigl(\cos(2\pi x_1)+\cos(2\pi x_2)\bigr),
+ & e^\star(x)&=\frac{p^\star(x)}{\gamma-1}.
+\end{align}
+The exact Lagrangian state evaluates these spatial fields along the flow
+map $x^\star(x^0,t)$ in Equation~\eqref{eq:exact-lagrangian-flow-map}.
+Define the total specific energy and the Eulerian total-energy flux by
+\[
+ E=e+\frac12|v|^2,\qquad
+ \mathcal E=\rho E,\qquad
+ F_E=(\mathcal E+p)v,
+ \qquad \partial_t\mathcal E+\nabla_x\mathbin{\cdot}F_E=q.
+\]
+For any prescribed positive, time-independent weight $w(x)$, the test uses
+\begin{equation}
+ \boxed{
+ q_{\mathrm{mod}}(x,Y)=q_{\mathrm{TG}}(x)
+ -\frac{\nabla_x w(x)}{w(x)}\mathbin{\cdot}
+       \bigl(F_E(Y)-F_E^\star(x)\bigr),}
+ \label{eq:rob-modified-source}
+\end{equation}
+where
+\[
+ q_{\mathrm{TG}}(x)=\frac{3\pi}{8}
+ \bigl(\cos(3\pi x_1)\cos(\pi x_2)
+       -\cos(\pi x_1)\cos(3\pi x_2)\bigr),
+ \qquad F_E^\star=(E^\star+p^\star)v^\star.
+\]
+The correction vanishes pointwise on the exact solution, so the forward
+Taylor--Green solution is unchanged.  For any admissible forward state,
+the slip-wall boundary flux vanishes and
+\[
+ \frac{d}{dt}\int_\Omega w\mathcal E\,dx
+ =\int_\Omega\bigl(\nabla_x w\mathbin{\cdot}F_E^\star
+                         +wq_{\mathrm{TG}}\bigr)dx=0.
+\]
+The final equality follows from
+$\nabla_x\mathbin{\cdot}F_E^\star=q_{\mathrm{TG}}$ and the same slip walls.
+Thus weighted total energy is invariant for the modified forward system,
+not just along its exact Taylor--Green solution.
+
+Rob's reference note proposes
+$w_{\mathrm{ref}}=1+\epsilon\cos(2\pi x_1)\cos(2\pi x_2)$,
+with $\epsilon=1/4$.  The current Laghos implementation instead uses
+\begin{equation}
+ \boxed{w(x)=1+\epsilon\sin^6(\pi x_1)\sin^6(\pi x_2),
+              \qquad \epsilon=\frac14,}
+ \label{eq:rob-flat-weight}
+\end{equation}
+with gradient
+\[
+ \nabla_x w=6\pi\epsilon
+ \begin{pmatrix}
+  \sin^5(\pi x_1)\cos(\pi x_1)\sin^6(\pi x_2)\\
+  \sin^6(\pi x_1)\sin^5(\pi x_2)\cos(\pi x_2)
+ \end{pmatrix}.
+\]
+Here $1\leq w\leq 5/4$ and $w-1$ vanishes to sixth order at every wall.
+This improves the boundary compatibility of the nonconstant part of the
+adjoint.  All numerical results below use Equation~\eqref{eq:rob-flat-weight},
+not the cosine weight in the reference note.
+
+\subsection{Objective and exact initial adjoints}
+
+The sole objective is
+\begin{equation}
+ \boxed{
+ J_w(Y(T))=\int_{\Omega(T)}w(x)\rho E\,dx
+ =\int_{\Omega_0}\rho_0(x^0)w(x(x^0,T))
+       \left(e(x^0,T)+\frac12|v(x^0,T)|^2\right)dx^0.}
+ \label{eq:rob-endpoint-objective}
+\end{equation}
+Since this functional is invariant, its positive terminal gradient
+propagates backward to the gradient of the same functional at every
+earlier time.  After inversion of the appropriate reference mass matrices,
+the analytic fields are
+\[
+ \boxed{
+ \lambda_x^\star=E^\star(x^\star)\nabla_x w(x^\star),\qquad
+ \lambda_v^\star=w(x^\star)v^\star(x^\star),\qquad
+ \lambda_e^\star=w(x^\star).}
+\]
+At reverse time $t=0$, $x^\star=x^0$ and, writing
+$C_i=\cos(2\pi x_i^0)$,
+\[
+ E^\star(x^0)=\frac74+\frac38(C_1+C_2)-\frac14C_1C_2.
+\]
+These expressions give the exact initial coordinate, velocity, and energy
+adjoints compared by the driver.  The coordinate adjoint is the derivative
+with respect to the live position state, with the reference mesh held
+fixed.  Essential position and velocity components are projected out of
+both the numerical and analytic targets.  If initial density is treated
+as a design parameter, its analytic gradient is
+$\delta J_w/\delta\rho_0=wE^\star$; it is not a fourth evolved state,
+and the driver does not include it in the three-block error below.
+
+For the implemented weight, the exact endpoint value is
+\[
+ \boxed{J_w^\star=\frac74+\epsilon\frac{1675}{16384}
+ =\frac{116363}{65536}=1.7755584716796875.}
+\]
+For comparison, the cosine weight in Rob's reference note has the different
+value $7/4-\epsilon/16=111/64$.
+
+In the discrete calculation the terminal seeds are the finite-element
+loads associated with $\rho_0E\nabla_xw$, $\rho_0wv$, and $\rho_0w$.
+Both the dependence of $w$ on position in the objective and the complete
+state dependence of Equation~\eqref{eq:rob-modified-source} are
+differentiated.  The reported errors compare mass-inverted adjoint fields,
+not raw coefficient covectors.
+
+\subsection{Measured convergence rates}
+\label{sec:rob-convergence}
+
+The following nine samples use the same numerical settings as the direct
+Lagrangian test in Section~\ref{sec:direct-convergence}.  Thus RK2Avg/Q2--Q1
+uses refinements $r=2,\ldots,6$, and RK4/Q4--Q3 uses $r=2,\ldots,5$ in both
+tests.  The weight is Equation~\eqref{eq:rob-flat-weight}, and the sole
+objective is Equation~\eqref{eq:rob-endpoint-objective}.  There is no running
+objective, remap, or mesh adaptation.  The same component errors
+$E_x,E_v,E_e$, combined norm $E_{\mathrm{all}}$, and observed-order formula
+are used, so every row has a corresponding row in the direct test.
+
+For RK2Avg with Q2 coordinates/velocity and Q1 energy:
+\begin{convergencetable}
+2 & 36 & $6.2888\times10^{-2}$ & $1.3087\times10^{-2}$ & $4.5802\times10^{-3}$ & $6.4398\times10^{-2}$ \\
+3 & 68 & $1.8006\times10^{-2}$ & $2.5801\times10^{-3}$ & $2.5152\times10^{-3}$ & $1.8363\times10^{-2}$ \\
+4 & 135 & $5.5971\times10^{-3}$ & $5.2222\times10^{-4}$ & $6.3680\times10^{-4}$ & $5.6574\times10^{-3}$ \\
+5 & 268 & $1.6869\times10^{-3}$ & $1.1211\times10^{-4}$ & $1.5997\times10^{-4}$ & $1.6982\times10^{-3}$ \\
+6 & 535 & $4.6174\times10^{-4}$ & $2.6858\times10^{-5}$ & $4.0080\times10^{-5}$ & $4.6426\times10^{-4}$ \\
+\end{convergencetable}
+
+For classical RK4 with Q4 coordinates/velocity and Q3 energy:
+\begin{convergencetable}
+2 & 68 & $5.1111\times10^{-3}$ & $8.1941\times10^{-4}$ & $2.4683\times10^{-4}$ & $5.1822\times10^{-3}$ \\
+3 & 135 & $4.2152\times10^{-4}$ & $4.6017\times10^{-5}$ & $3.4528\times10^{-5}$ & $4.2542\times10^{-4}$ \\
+4 & 268 & $4.0816\times10^{-5}$ & $2.7680\times10^{-6}$ & $2.2030\times10^{-6}$ & $4.0969\times10^{-5}$ \\
+5 & 535 & $2.9218\times10^{-6}$ & $1.6654\times10^{-7}$ & $1.3825\times10^{-7}$ & $2.9298\times10^{-6}$ \\
+\end{convergencetable}
+
+The rates of the individual components and the combined norm are:
+\begin{adjointordertable}
+RK2Avg & $2\to3$ & 1.80 & 2.34 & 0.86 & 1.81 \\
+RK2Avg & $3\to4$ & 1.69 & 2.30 & 1.98 & 1.70 \\
+RK2Avg & $4\to5$ & 1.73 & 2.22 & 1.99 & 1.74 \\
+RK2Avg & $5\to6$ & 1.87 & 2.06 & 2.00 & 1.87 \\
+RK4 & $2\to3$ & 3.60 & 4.15 & 2.84 & 3.61 \\
+RK4 & $3\to4$ & 3.37 & 4.06 & 3.97 & 3.38 \\
+RK4 & $4\to5$ & 3.80 & 4.05 & 3.99 & 3.81 \\
+\end{adjointordertable}
+
+The endpoint-objective absolute error decreases from
+$6.6639\times10^{-4}$ at $r=2$ to $8.0109\times10^{-9}$ at $r=6$ for
+RK2Avg, and from $1.9009\times10^{-6}$ at $r=2$ to
+$5.2625\times10^{-14}$ at $r=5$ for RK4.
+
+On the finest transition, RK2Avg has component rates
+$(q_x,q_v,q_e)=(1.87,2.06,2.00)$, while RK4 has
+$(q_x,q_v,q_e)=(3.80,4.05,3.99)$.  The coordinate component dominates both
+combined norms.  These componentwise results reveal the near-second-order
+and near-fourth-order behavior more clearly than a single combined rate.
+
+
+The expected smooth, boundary-compatible coupled space--time orders are
+two for RK2Avg/Q2--Q1 and four for RK4/Q4--Q3.  The tables report the
+individual rates rather than assigning a single observed rate to all
+three adjoint fields.  In particular, the largest component controls the
+combined norm, even when the other two components converge faster.
+Objective errors are separate from adjoint errors and do not establish
+the convergence order of the gradient.
+
+
+The matched RK2Avg transition $5\to6$ illustrates the correspondence:
+the direct test has rates $(1.55,2.01,2.00)$ and Rob's test has rates
+$(1.87,2.06,2.00)$ for $(x,v,e)$.  Velocity and energy therefore show
+similar rates near two, whereas the coordinate rates differ and determine
+the respective combined rates.  On the matched RK4 transition $4\to5$,
+the component rates are $(3.73,4.06,4.13)$ for the direct test and
+$(3.80,4.05,3.99)$ for Rob's test.
 
 \end{document}
