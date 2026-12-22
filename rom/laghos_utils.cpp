@@ -199,6 +199,30 @@ int CountOfflineParameters(std::string const& paramfile)
     return nrows;
 }
 
+void VerifyOnlyBlastEnergyVaries(ROM_Options const& romOptions,
+                                 std::string const& paramfile)
+{
+    std::ifstream opin(paramfile);
+    MFEM_VERIFY(opin.is_open(),
+                "Offline parameter record file does not exist.");
+
+    std::string line;
+    std::vector<std::string> words;
+    std::getline(opin, line);  // Skip the header.
+
+    while (std::getline(opin, line))
+    {
+        split_line(line, words);
+        if (words.empty()) continue;
+        const double drho = romOptions.rhoFactor - std::stod(words[1]);
+        const double daf = romOptions.atwoodFactor - std::stod(words[3]);
+        // The record keeps 6 significant digits.
+        MFEM_VERIFY(fabs(drho) <= 1.0e-5 * fabs(romOptions.rhoFactor) &&
+                    fabs(daf) <= 1.0e-5 * fabs(romOptions.atwoodFactor),
+                    "Absorbed training offsets support only varying -bef.");
+    }
+}
+
 void VerifyOfflineParam(int& dim, double& dt, ROM_Options& romOptions,
                         const int numWindows, const char* twfile, std::string paramfile, const bool rom_offline)
 {

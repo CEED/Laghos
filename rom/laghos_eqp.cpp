@@ -1068,10 +1068,10 @@ void ROM_Basis::SetupEQP_En_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
         // Using one shared rule is what enforces the energy conservation
         // identity v^T F_v^phi = 1_e^T F_e^phi.
         WriteSolutionNNLS(globalIndices, globalSol,
-                          GetTestingParameterBasename() + "/nnlsV"
+                          GetRuleBasename() + "/nnlsV"
                           + std::to_string(input.window));
         WriteSolutionNNLS(globalIndices, globalSol,
-                          GetTestingParameterBasename() + "/nnlsE"
+                          GetRuleBasename() + "/nnlsE"
                           + std::to_string(input.window));
     }
 }
@@ -1147,7 +1147,7 @@ void ROM_Basis::SetupEQP_En_Force(std::vector<const CAROM::Matrix*> snapX,
     // Write elems to file
     if (rank == 0)
     {
-        std::ofstream outfile(GetTestingParameterBasename() + "/nnlsElems"
+        std::ofstream outfile(GetRuleBasename() + "/nnlsElems"
                               + std::to_string(input.window));
         for (auto e : globalElems)
             outfile << e << endl;
@@ -1180,12 +1180,12 @@ void ROM_Basis::SetupEQP_En_Force(std::vector<const CAROM::Matrix*> snapX,
     }
 
     ExtractMatrixElementRowsAndWrite(elems, input.H1FESpace, Wmat,
-        GetTestingParameterBasename() + "/WelemsV"
+        GetRuleBasename() + "/WelemsV"
         + std::to_string(input.window),
         input.rank, input.nprocs);
 
     ExtractMatrixElementRowsAndWrite(elems, input.L2FESpace, Wmat_E,
-        GetTestingParameterBasename() + "/WelemsE"
+        GetRuleBasename() + "/WelemsE"
         + std::to_string(input.window),
         input.rank, input.nprocs);
 
@@ -1202,7 +1202,7 @@ void ROM_Basis::SetupEQP_En_Force(std::vector<const CAROM::Matrix*> snapX,
         CAROM::Vector MoneE_c(MoneE.GetData(), tL2size, true, false);
         CAROM::Vector oneEhat(rdime, false);
         basisE->transposeMult(MoneE_c, oneEhat);
-        oneEhat.write(GetTestingParameterBasename() + "/oneEhat"
+        oneEhat.write(GetRuleBasename() + "/oneEhat"
                       + std::to_string(input.window));
 
         // Offset internal energy E_offset = 1_E^T M_e e_os = (M_e 1_E).e_os.
@@ -1219,7 +1219,7 @@ void ROM_Basis::SetupEQP_En_Force(std::vector<const CAROM::Matrix*> snapX,
                 eos[i] = (*initE)(i);
             energyOffset(0) = InnerProduct(comm, MoneE, eos);
         }
-        energyOffset.write(GetTestingParameterBasename() + "/energyOffset"
+        energyOffset.write(GetRuleBasename() + "/energyOffset"
                            + std::to_string(input.window));
     }
 }

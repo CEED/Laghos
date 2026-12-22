@@ -295,6 +295,10 @@ int main(int argc, char *argv[])
                    "Enable or disable ROM hyperreduction.");
     args.AddOption(&romOptions.hyperreduce_prep, "-romhrprep", "--romhrprep", "-no-romhrprep", "--no-romhrprep",
                    "Enable or disable ROM hyperreduction preprocessing.");
+    args.AddOption(&romOptions.projectInit, "-romhrproj",
+                   "--romhrproj", "-no-romhrproj", "--no-romhrproj",
+                   "Enable or disable only projecting the initial state, "
+                   "after ROM hyperreduction preprocessing.");
     args.AddOption(&romOptions.staticSVD, "-romsvds", "--romsvdstatic", "-no-romsvds", "--no-romsvds",
                    "Enable or disable ROM static SVD.");
     args.AddOption(&romOptions.randomizedSVD, "-romsvdrm", "--romsvdrandom", "-no-romsvdrm", "--no-romsvdrm",
@@ -406,6 +410,10 @@ int main(int argc, char *argv[])
     MFEM_VERIFY(!(romOptions.useXV && romOptions.useVX), "");
     MFEM_VERIFY(!(romOptions.useXV && romOptions.mergeXV) && !(romOptions.useVX && romOptions.mergeXV), "");
     MFEM_VERIFY(!(romOptions.hyperreduce && romOptions.hyperreduce_prep), "");
+    MFEM_VERIFY(!romOptions.projectInit ||
+                (rom_online && !romOptions.hyperreduce
+                 && !romOptions.hyperreduce_prep),
+                "-romhrproj requires -online, without -romhr or -romhrprep.");
 
     if (romOptions.useXV) romOptions.dimX = romOptions.dimV;
     if (romOptions.useVX) romOptions.dimV = romOptions.dimX;
@@ -729,14 +737,17 @@ int main(int argc, char *argv[])
         MFEM_VERIFY(!infile_romS.good(), "ROMsol files already exist.")
         VerifyOfflineParam(dim, dt, romOptions, numWindows, twfile, offlineParam_outputPath, false);
     }
-    else if (rom_restore &&
-             romOptions.hyperreductionSamplingType == eqp_energy &&
-             romOptions.offsetType == interpolateOffset)
+    if ((rom_online || rom_restore) &&
+            romOptions.hyperreductionSamplingType == eqp_energy &&
+            romOptions.offsetType == interpolateOffset)
     {
-        // Restore rebuilds the bases, which absorb the window offsets of
-        // every training parameter.
+        // The bases absorb the window offsets of every training parameter.
+        // Restore rebuilds them, so it also needs their number.
         romOptions.numOfflineParameters =
             CountOfflineParameters(offlineParam_outputPath);
+
+        // The bases and the rule are shared by all values of -bef.
+        VerifyOnlyBlastEnergyVaries(romOptions, offlineParam_outputPath);
     }
 
     // Define the parallel finite element spaces. We use:
@@ -1265,6 +1276,42 @@ int main(int argc, char *argv[])
     }
 
     StopWatch onlinePreprocessTimer;
+    if (romOptions.projectInit)
+    {
+        // Project the initial state of the online parameter on the window
+        // 0 basis.
+        // The bases and the rule of the preprocessing stage are reused, so
+        // they must not depend on the online parameter.
+        onlinePreprocessTimer.Start();
+        MFEM_VERIFY(usingWindows, "-romhrproj requires time windows.");
+
+        romOptions.window = 0;
+        SetWindowParameters(twparam, romOptions);
+        basis[0] = new ROM_Basis(romOptions, MPI_COMM_WORLD, sFactorX,
+                                 sFactorV);
+        MFEM_VERIFY(basis[0]->AbsorbOffset(),
+                    "-romhrproj requires absorbed window offsets.");
+
+        romS.SetSize(basis[0]->SolutionSize());
+        basis[0]->ProjectFOMtoROM(*S, romS);
+        basis[0]->PrintProjectionError(*S, romS);
+
+        if (myid == 0)
+        {
+            std::ofstream outfile_romS(testing_parameter_outputPath +
+                                       "/ROMsol/romS_0");
+            outfile_romS.precision(16);
+            romS.Print(outfile_romS, 1);
+        }
+
+        onlinePreprocessTimer.Stop();
+        if (myid == 0)
+            cout << "Elapsed time for initial state projection: "
+                 << onlinePreprocessTimer.RealTime() << " sec\n";
+
+        return 0;
+    }
+
     if (rom_online)
     {
         onlinePreprocessTimer.Start();
@@ -1334,8 +1381,8 @@ int main(int argc, char *argv[])
         }
 
         // The energy-conserving EQP appends the unit-energy column to the
-        // energy basis (and, with absorbed window-dependent offsets, an
-        // extra column to each of X, V, E), so the basis dimensions exceed
+        // energy basis (and, with absorbed window-dependent offsets,
+        // extra columns in each of X, V, E), so the basis dimensions exceed
         // the values read from the time-window parameters.
         // Sync all three back so that romS is sized to match the basis.
         if (romOptions.hyperreductionSamplingType == eqp_energy)

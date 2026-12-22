@@ -1418,11 +1418,18 @@ void ROM_Basis::SetupHyperreduction(ParFiniteElementSpace *H1FESpace,
         numSamplesV = 0;
 
         std::unique_ptr<CAROM::Matrix> BXtBV = basisX->transposeMult(*basisV);
-        BXtBV->write(testing_parameter_basename + "/BXtBV" + std::to_string(input.window));
+        BXtBV->write(GetRuleBasename() + "/BXtBV" +
+                     std::to_string(input.window));
 
-        std::unique_ptr<CAROM::Vector> BXtV0 = basisX->transposeMult(*initV);
-        BXtV0->write(testing_parameter_basename + "/ROMoffset" +
-                     input.basisIdentifier + "/BXt_initV" + std::to_string(input.window));
+        // An absorbed velocity offset is a column of basisV.
+        if (!absorbOffset)
+        {
+            std::unique_ptr<CAROM::Vector> BXtV0 =
+                basisX->transposeMult(*initV);
+            BXtV0->write(testing_parameter_basename + "/ROMoffset" +
+                         input.basisIdentifier + "/BXt_initV" +
+                         std::to_string(input.window));
+        }
 
         numSamplesE = elemsEQP.size();  // Local number of samples
         MPI_Allgather(&numSamplesE, 1, MPI_INT, num_sample_dofs_per_procE.data(),
@@ -2459,6 +2466,37 @@ void ROM_Basis::ProjectFOMtoROM(Vector const& f, Vector & r, const bool timeDeri
 }
 
 // f is a full vector, not a true vector
+void ROM_Basis::PrintProjectionError(Vector const& f, Vector const& r)
+{
+    Vector fr((2*H1size) + L2size);
+    LiftROMtoFOM(r, fr);
+
+    const string names[3] = {"X", "V", "E"};
+    for (int k=0; k<3; ++k)
+    {
+        ParGridFunction *gf = (k == 2) ? gfL2 : gfH1;
+        Vector u, ur;
+
+        for (int i=0; i<gf->Size(); ++i)
+            (*gf)(i) = f[(k*H1size) + i];
+        gf->GetTrueDofs(u);
+
+        for (int i=0; i<gf->Size(); ++i)
+            (*gf)(i) = fr[(k*H1size) + i];
+        gf->GetTrueDofs(ur);
+
+        ur -= u;
+        const double norm = sqrt(InnerProduct(comm, u, u));
+        const double diff = sqrt(InnerProduct(comm, ur, ur));
+
+        // The error is absolute for a zero field.
+        if (rank == 0)
+            cout << "Initial state projection error " << names[k] << ": "
+                 << (norm > 0.0 ? diff / norm : diff) << ", FOM norm "
+                 << norm << endl;
+    }
+}
+
 void ROM_Basis::ProjectFOMtoROM_V(Vector const& f, Vector & r, const bool timeDerivative)
 {
     MFEM_VERIFY(r.Size() == rdimv, "");
@@ -2938,10 +2976,14 @@ ROM_Operator::ROM_Operator(ROM_Options const& input, ROM_Basis *b,
         std::string path_init = basis->GetTestingParameterBasename()
                                 + "/ROMoffset" + input.basisIdentifier;
 
-        BXtV0 = new CAROM::Vector(basis->GetDimX(), false);
-        BXtV0->read(path_init + "/BXt_initV" + std::to_string(input.window));
+        if (!basis->AbsorbOffset())
+        {
+            BXtV0 = new CAROM::Vector(basis->GetDimX(), false);
+            BXtV0->read(path_init + "/BXt_initV" +
+                        std::to_string(input.window));
+        }
 
-        path_init = basis->GetTestingParameterBasename();
+        path_init = basis->GetRuleBasename();
 
         BXtBV = new CAROM::Matrix(basis->GetDimX(), basis->GetDimV(), false);
         BXtBV->read(path_init + "/BXtBV" + std::to_string(window));

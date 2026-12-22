@@ -256,6 +256,8 @@ struct ROM_Options
 
     bool hyperreduce = false; // whether to use hyperreduction on ROM online phase
     bool hyperreduce_prep = false; // whether to do hyperreduction pre-processing on ROM online phase
+    // whether to only project the initial state on ROM online phase
+    bool projectInit = false;
     bool GramSchmidt = true; // whether to use Gram-Schmidt with respect to mass matrices
     bool RK2AvgSolver = false; // true if RK2Avg solver is used for time integration
     offsetStyle offsetType = useInitialState; // type of offset in time windows
@@ -906,6 +908,10 @@ public:
     void ProjectFOMtoROM_V(Vector const& f, Vector & r,
                            const bool timeDerivative=false);
 
+    // Print the relative errors in X, V, E of the full state f with
+    // respect to its projection r.
+    void PrintProjectionError(Vector const& f, Vector const& r);
+
     void LiftROMtoFOM(Vector const& r, Vector & f);
     void LiftROMtoFOM_dVdt(Vector const& r, Vector & f);
     void LiftROMtoFOM_dEdt(Vector const& r, Vector & f);
@@ -997,6 +1003,15 @@ public:
     string GetTestingParameterBasename() const
     {
         return testing_parameter_basename;
+    }
+
+    // Directory of the EQP rule files.
+    // With absorbed training offsets the rule does not depend on the
+    // online parameter, so its files are shared.
+    string GetRuleBasename() const
+    {
+        return (absorbOffset && offsetType == interpolateOffset) ?
+               basename : testing_parameter_basename;
     }
 
     void ApplyEssentialBCtoInitXsp(Array<int> const& ess_tdofs);
