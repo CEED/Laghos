@@ -510,14 +510,23 @@ void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
 
     Vector r(nqe);
 
-    const int Gnsnap = input.window == 0 ? nsnap + 1 : nsnap;
+    // Each training parameter's snapshots are deviations from its own
+    // window offset, which is added back in SetStateFromTrueDOFs.
+    const bool paramOffsets = UseParamOffsets(nsets);
+
+    // Window 0 also uses the initial state of each training parameter,
+    // so that the rule does not depend on the online parameter.
+    // Without per-parameter offsets, it is the single member offset.
+    const int ninit = input.window > 0 ? 0 : (paramOffsets ? nsets : 1);
+    const int Gnsnap = nsnap + ninit;
 
     // Compute G of size (NB * Gnsnap) x NQ, storing its transpose Gt.
     CAROM::Matrix Gt(NQ, NB * Gnsnap, true);
     cout << "NNLS using " << NB << " basis dim for equation E " << equationE
-         << " and " << nsnap << " snapshots" << endl;
+         << " and " << nsnap << " snapshots and " << ninit
+         << " initial states" << endl;
 
-    // For 0 <= j < NB, 0 <= i <= nsnap, 0 <= e < ne, 0 <= m < nqe,
+    // For 0 <= j < NB, 0 <= i < Gnsnap, 0 <= e < ne, 0 <= m < nqe,
     // G(j + (i*NB), (e*nqe) + m)
     // is the coefficient of e_j^T M_e^{-1} F(v_i,e_i,x_i)^T v_i at point m of
     // element e, with respect to the integration rule weight at that point,
@@ -577,26 +586,22 @@ void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
     Array<double> const& w_el = ir0->GetWeights();
     MFEM_VERIFY(w_el.Size() == nqe, "");
 
-    // Each training parameter's snapshots are deviations from its own
-    // window offset, which is added back in SetStateFromTrueDOFs.
-    // The initial-state snapshot (s = -1) uses the member offset.
-    const bool paramOffsets = UseParamOffsets(nsets);
     CAROM::Vector osX(tH1size, true);
     CAROM::Vector osV(tH1size, true);
     CAROM::Vector osE(tL2size, true);
 
     int oss = 0;
-    const int s0 = input.window == 0 ? -1 : 0;
-    for (int s=s0; s<nsets; ++s)
+    // Negative s are the initial states.
+    for (int s=-ninit; s<nsets; ++s)
     {
-        const bool useOs = paramOffsets && s >= 0;
-        if (useOs)
-            ReadParamOffsets(s, input.window, osX, osV, osE);
+        if (paramOffsets)
+            ReadParamOffsets(s < 0 ? s + ninit : s, input.window,
+                             osX, osV, osE);
 
-        const int nsnap_s = (s == -1) ? 1 : allnsnap[s];
+        const int nsnap_s = (s < 0) ? 1 : allnsnap[s];
         for (int i=0; i<nsnap_s; ++i)
         {
-            if (s == -1)  // Use the initial state as the first snapshot.
+            if (s < 0)  // Use the initial state as a snapshot.
             {
                 v_i = 0.0;
                 x_i = 0.0;
@@ -633,7 +638,7 @@ void ROM_Basis::SetupEQP_Force_Eq(std::vector<const CAROM::Matrix*> snapX,
                 }
             }
 
-            if (useOs)
+            if (paramOffsets)
                 SetStateFromTrueDOFs(x_i, v_i, e_i, S, &osX, &osV, &osE);
             else
                 SetStateFromTrueDOFs(x_i, v_i, e_i, S);
