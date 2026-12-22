@@ -876,7 +876,7 @@ public:
     void LoadAbsorptionOffsets(ROM_Options const& input, const int window);
 
     // Interpolate the training parameters' window offsets to the online
-    // parameter (inverse distance weighting), into initX, initV, initE.
+    // parameter (moving least squares), into initX, initV, initE.
     // The result is saved for the restore phase.
     void InterpolateOffsets(ROM_Options const& input, const int window);
 

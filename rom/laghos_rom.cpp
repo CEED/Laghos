@@ -1919,14 +1919,14 @@ void ROM_Basis::AppendColumn(std::shared_ptr<CAROM::Matrix>& basisMat,
 void ROM_Basis::InterpolateOffsets(ROM_Options const& input,
                                    const int window)
 {
-    // Inverse distance weighting (IDW) interpolation of the training
+    // Linear moving least squares interpolation of the training
     // parameters' window offsets to the online parameter.
+    // Offsets that are linear in -bef are reproduced exactly, inside and
+    // outside the training range.
     // The result is stored in initX, initV, initE and saved.
     std::string path_init = testing_parameter_basename + "/ROMoffset" +
                             input.basisIdentifier + "/init";
 
-    // Calculation of coefficients of offset data using inverse distance
-    // weighting interpolation
     std::ifstream infile_offlineParam(basename + "/offline_param" +
                                       input.basisIdentifier + ".csv");
     MFEM_VERIFY(infile_offlineParam.is_open(),
@@ -1935,12 +1935,15 @@ void ROM_Basis::InterpolateOffsets(ROM_Options const& input,
     std::vector<std::string> words;
     std::getline(infile_offlineParam, line);
     int true_idx = -1;
-    double coeff_sum = 0.0;
+    bool only_bef = true;
+    double s0 = 0.0;
+    double s1 = 0.0;
 
     paramID_list.clear();
     coeff_list.clear();
 
-    // Compute the distances from online parameters to each offline parameter
+    // Compute the inverse signed distances from the online parameter to
+    // each offline parameter
     while (std::getline(infile_offlineParam, line))
     {
         split_line(line, words);
@@ -1949,34 +1952,48 @@ void ROM_Basis::InterpolateOffsets(ROM_Options const& input,
         const double dbef = input.blast_energyFactor -
                             atof(words[2].c_str());
         const double daf = input.atwoodFactor - atof(words[3].c_str());
-        double coeff = 0.0;
-        coeff += drho * drho;
-        coeff += dbef * dbef;
-        coeff += daf * daf;
-        if (coeff == 0.0)
+        // The record keeps 6 significant digits.
+        if (fabs(drho) > 1.0e-5 * fabs(input.rhoFactor) ||
+            fabs(daf) > 1.0e-5 * fabs(input.atwoodFactor))
+        {
+            only_bef = false;
+        }
+        if (dbef == 0.0)
         {
             true_idx = coeff_list.size();
         }
-        coeff = 1.0 / sqrt(coeff);
-        coeff_sum += coeff;
-        coeff_list.push_back(coeff);
+        const double rinv = (dbef == 0.0) ? 0.0 : 1.0 / dbef;
+        s0 += rinv * rinv;
+        s1 += rinv;
+        coeff_list.push_back(rinv);
     }
+    infile_offlineParam.close();
 
     // Determine the coefficients with respect to the offline parameters
-    // The coefficients are inversely porportional to distances and form
-    // a convex combination of offset data
-    for (int param=0; param<paramID_list.size(); ++param)
+    // The coefficients sum to one and reproduce the online parameter.
+    // They are negative for some parameters when extrapolating.
+    const int nparam = paramID_list.size();
+    const double denom = nparam * s0 - s1 * s1;
+    MFEM_VERIFY(nparam == 1 || only_bef,
+                "Offset interpolation supports only varying -bef.");
+    MFEM_VERIFY(nparam == 1 || true_idx >= 0 ||
+                denom > 1.0e-12 * nparam * s0,
+                "Offline parameters must be distinct.");
+    for (int param=0; param<nparam; ++param)
     {
         if (true_idx >= 0)
         {
             coeff_list[param] = (param == true_idx) ? 1.0 : 0.0;
         }
+        else if (nparam == 1)
+        {
+            coeff_list[param] = 1.0;
+        }
         else
         {
-            coeff_list[param] /= coeff_sum;
+            coeff_list[param] *= (nparam * coeff_list[param] - s1) / denom;
         }
     }
-    infile_offlineParam.close();
 
     // Compute and save the interpolated offset
     for (int i=0; i<tH1size; ++i)

@@ -19,8 +19,8 @@ validation sequence.
   The value 1.0 matches the reproductive runs of Tables 1-2, so those
   predictive results can be placed directly beside them.
 - **Offsets (option (a))**: in each time window, CEQP absorbs the
-  inverse-distance-weighted (IDW) interpolated offset as the single
-  extra basis column per variable.
+  interpolated offset (see "Offset interpolation" below)
+  as the single extra basis column per variable.
   This is the same information BEQP uses (`-rostype interpolate`),
   so the comparison is like-for-like, and it needs the least code.
 - **NNLS snapshot fix (R3)** applies to both BEQP and CEQP, so both
@@ -31,25 +31,37 @@ validation sequence.
 The Sedov initial condition is exactly linear in `-bef`: the initial
 position is the mesh, the initial velocity is zero, and the initial
 energy is the projected blast delta scaled by `-bef`.
-With two training points in one dimension, the IDW weights
-(inverse distance, normalized) reduce to linear interpolation.
-Hence, with training values bracketing the test value, the
-interpolated window-0 offset equals the exact test initial condition
-(to round-off: the two distances 1.0 - 0.9 and 1.1 - 1.0 differ in
-the last bits).
-This no longer holds for K >= 3.
+Linear offset interpolation (below) therefore gives the exact test
+initial condition in window 0, to round-off, at both 1.0 and 1.2.
+Later windows use linear combinations of the training window-start
+states, which are approximate, for both methods.
 
-IDW never extrapolates: at 1.2 the weights are 1/4 and 3/4, so the
-window-0 offset is the 1.05 initial condition, not the 1.2 one.
-The two differ only in energy, by a scalar factor (1.2/1.05), since
-the energy is the blast field times `-bef` and position and velocity
-do not depend on `-bef`.
-CEQP absorbs the offset as a basis column, so the 1.2 initial energy
-is in its span and its window-0 ROM initial state is still exact.
-BEQP keeps the offset fixed, so its initial state is exact only if
-the remaining 0.15 times the blast field lies in its energy basis.
-Later windows use convex combinations of the training window-start
-states for both methods.
+### Offset interpolation
+
+`ROM_Basis::InterpolateOffsets` combines the training offsets of each
+window with weights `w_p` that reproduce any data linear in `-bef`
+exactly (linear moving least squares).
+With K training values `b_p`, test value `b` and `r_p = 1/(b - b_p)`:
+
+    w_p = r_p (K r_p - s1) / (K s0 - s1^2),
+    s1 = sum_p r_p,  s0 = sum_p r_p^2.
+
+At a training value, that parameter's own offset is used.
+Only `-bef` may vary across the training and testing parameters; the
+code aborts otherwise.
+
+It replaces inverse distance weighting (IDW):
+
+- Both have weights that sum to one, and return a training
+  parameter's own offset at its value.
+- IDW weights are positive, so IDW never extrapolates; the linear
+  weights do, with some negative weights.
+  At 1.2, IDW gives 1/4 and 3/4 (the 1.05 initial condition), and the
+  linear weights are -1/2 and 3/2 (the 1.2 one).
+- For K = 2 and a test value between the training values, the two
+  agree to round-off (1/2 and 1/2 at 1.0).
+- For K >= 3, IDW does not reproduce linear data even inside the
+  training range; the linear weights do.
 
 ## Background: the predictive flow
 
@@ -127,7 +139,7 @@ Estimated size: 60-80 lines.
 
 Files: `laghos_rom.cpp`, `laghos_rom.hpp`, `laghos_utils.cpp`.
 
-1. Move the IDW interpolation block of the `ROM_Basis` constructor
+1. Move the offset interpolation block of the `ROM_Basis` constructor
    into `ROM_Basis::InterpolateOffsets(input, window)`.
    It computes `initX/V/E` and writes them to
    `<test dir>/ROMoffset/init{X,V,E}<w>`.
@@ -181,33 +193,6 @@ after the two orthogonalization passes.
   zero-velocity guard.
 - Otherwise drop if `n1 / n0 < tol`, with `tol = 1e-10`.
 - Print `n0`, `n1` and the ratio for every appended column.
-
-Rationale:
-
-- Orthogonalization subtracts the projection onto the existing span,
-  so the residual is computed with an absolute round-off error of
-  about `eps * n0`, not `eps * n1`.
-  The relative accuracy of the new direction is therefore about
-  `eps / (n1 / n0)`: the ratio, not `n1`, says how many digits of the
-  new direction are meaningful.
-- An absolute tolerance is scale dependent.
-  The mass norm carries the units and magnitude of each variable
-  (positions are O(1), while the Sedov energy offset is a large
-  concentrated blast), so one absolute threshold cannot fit all
-  variables or problems.
-  For example, `n0 = 1e6` and `n1 = 1e-6` gives a residual that looks
-  well separated from zero but has only about 4 correct digits.
-- The ratio is invariant under rescaling the column, which matches the
-  geometric meaning of dependence (the angle to the existing span).
-- A large but not extreme drop, for example `n1 / n0 = 1e-4`, is kept:
-  its direction still has about 12 correct digits.
-  `tol = 1e-10` (about 1e6 eps) drops only columns whose direction
-  has fewer than about 6 correct digits.
-- Keeping a marginal column is harmless for conservation (double
-  Gram-Schmidt still makes it mass-orthonormal, so the reduced mass
-  matrix stays the identity), whereas dropping a meaningful column
-  costs accuracy.
-  Hence the tolerance errs on the side of keeping.
 
 Estimated size: about 40 lines.
 
@@ -276,7 +261,7 @@ parameter, so V1 and V2 stay valid.
   The online stages now set it to the number of parameter rows of
   `offline_param.csv` (one per offline run), verifying that rows past
   the first are indexed 1, 2, ...
-  The same file drives the IDW offset interpolation, so the two agree
+  The same file drives the offset interpolation, so the two agree
   by construction; a `-nset` flag in `laghos` would need to be kept
   in step with the merge by hand.
   Without this fix the Step 1 path for `s >= 1` was never reached.
@@ -298,15 +283,16 @@ parameter, so V1 and V2 stay valid.
 - **V3 (K = 2 plumbing)**: K = 2, tested at a training parameter
   (0.9): prep must use both trajectories' snapshots, each rebuilt
   with its own offset.
-  V3 cannot measure the R3 effect: at a training parameter the
-  pre-fix shared offset equals that parameter's own, so only the
-  other parameter's snapshots are wrong.
 - **V4 (predictive, short horizon)**: train at 0.9 and 1.1, test at
   1.0 and 1.2.
   - CEQP energy conserved to about 1e-14.
   - Errors compared against BEQP.
-  - R3 effect: BEQP with and without the Step 1 fix; at 1.0 the
-    pre-fix shared offset is wrong for every training snapshot.
+  - BEQP behaves as expected: every NNLS solve converges and uses
+    both trajectories' snapshots, each rebuilt with its own offset;
+    errors at 1.0 are comparable to V3's at 0.9 (same horizon and
+    training data), and may be larger at 1.2 (extrapolation).
+    BEQP does not conserve energy exactly, so a drift well above
+    CEQP's is expected.
   - The 1.2 results must match a run testing at 1.2 alone, which
     shows that the shared prep files left by 1.0 do not leak in.
   - Repeated at 2 ranks to check rank invariance.
@@ -330,20 +316,18 @@ logs: CEQP now prints one extra Gram-Schmidt line per absorbed column.
   same vectors the merge and offline runs save under `load`.
 - **V3**: `TEST=0.9 OUT=sedov_v3_<m>`.
   Check that each prep window reports about twice the snapshots of a
-  single trajectory ("NNLS using ... N snapshots") and opens both
-  `param0_init*` and `param1_init*` offsets.
-  The first V3 run (2026-12-09, before the `numOfflineParameters`
-  fix) used `mparam0` only; its pre-fix BEQP run matched the post-fix
-  one, as expected.
+  single trajectory ("NNLS using ... N snapshots"), and opens both
+  `param0_init*` and `param1_init*` after that line.
+  Opening them before it is not enough: the offset interpolation
+  also reads both.
 - **V4**: the defaults (`OUT=sedov_v4_<m>`), then on 2 ranks
   `NP=2 OUT=sedov_v4r2_<m>`.
   Isolation check: `TEST=1.2 OUT=sedov_v4b_<m>` must match the 1.2
   results of `sedov_v4_<m>`.
-  For BEQP without the Step 1 fix, use `laghos` built from commit
-  `ea19c26` with the `numOfflineParameters` fix ported
-  (`laghos_utils.cpp`), and the current `merge`, with
-  `OUT=sedov_v4_beqp_pre`.
-  CEQP has no "before" (interpolate absorption is new).
+  Runs made with the IDW offsets do not count at 1.2; at 1.0 they must
+  agree with the new ones closely, but not bitwise.
+  Repeat the V3 log checks at both testing values, and check that
+  every NNLS solve reports "converged".
 
 Name each log after its `OUT`, e.g.
 `> tests/mytests/testing/sedov_v1_<m>.out 2>&1`.
